@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AnyCam Mobile · 小米 15 Ultra 版</title>
+<style>
+  :root { color-scheme: dark; --bg:#0b0b0d; --card:#16161a; --fg:#f2f2f5; --mut:#8b8b96; --acc:#e5453f; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; min-height:100vh; background:radial-gradient(1200px 600px at 50% -10%, #1d1d24 0%, var(--bg) 60%);
+         color:var(--fg); font:16px/1.6 -apple-system, "PingFang SC", "Noto Sans SC", system-ui, sans-serif;
+         display:flex; align-items:center; justify-content:center; padding:28px 18px; }
+  .wrap { width:100%; max-width:520px; }
+  h1 { font-size:26px; margin:0 0 6px; letter-spacing:-.02em; }
+  .sub { color:var(--mut); font-size:14px; margin-bottom:24px; }
+  .card { background:var(--card); border:1px solid #232329; border-radius:18px; padding:22px; margin-bottom:16px; }
+  .btn { display:block; text-align:center; background:var(--acc); color:#fff; text-decoration:none;
+         font-weight:600; font-size:17px; padding:16px; border-radius:14px; margin-top:4px; }
+  .btn:active { transform:scale(.99); }
+  .meta { display:flex; gap:8px; flex-wrap:wrap; margin-top:14px; }
+  .tag { font-size:12px; color:var(--mut); border:1px solid #2c2c33; border-radius:999px; padding:4px 10px; }
+  ul { margin:10px 0 0; padding-left:20px; color:#c8c8d0; font-size:14.5px; }
+  li { margin:7px 0; }
+  code { background:#22222a; padding:2px 6px; border-radius:6px; font-size:13px; }
+  .foot { color:#5c5c66; font-size:12.5px; text-align:center; margin-top:18px; }
+  .k { color:var(--fg); font-weight:600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AnyCam Mobile</h1>
+  <div class="sub">小米 15 Ultra · RAW 风格化处理器 · v3.25</div>
+
+  <div class="card">
+    <a class="btn" href="AnyCamMobile-debug.apk" download>下载 APK（14 MB）</a>
+    <div class="meta">
+      <span class="tag">arm64-v8a</span>
+      <span class="tag">Android 9+</span>
+      <span class="tag">v3.25</span>
+      <span class="tag">LibRaw 0.21.2</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="k">本版更新</div>
+    <ul>
+      <li><b>色噪/紫边抑制</b>：DCB 去马赛克 + 色度降噪 + 去边，彩色杂点与紫边明显减轻</li>
+      <li><b>导出更清晰</b>：提升基线锐化，并补回相机级色度增强，红色细笔画不再发淡</li>
+      <li><b>修复预览假色</b>：预览改用完整去马赛克，黑字不再发绿，与导出色彩一致</li>
+      <li><b>修复缩略图空白</b>：切换筛选后其他/全部风格均正常显示预览图</li>
+      <li><b>徕卡合并为一类</b>：M9 / M240 / M10-R 归入「徕卡」，共 9 种</li>
+      <li><b>筛选同步主界面</b>：全部风格页按品牌筛选后，主界面风格栏同步只显示该品牌</li>
+      <li><b>修复高光过曝</b>：去掉解码端重复自动提亮，改为高光保护曝光，天空不再糊成白</li>
+      <li><b>记忆风格筛选</b>：上滑页按品牌/机型筛选后会记住，下次打开或重启仍保持</li>
+      <li><b>风格展开更顺手</b>：上滑更灵敏，底部新增「全部风格▲」展开按钮，上滑页筛选按钮加大</li>
+      <li><b>补齐富士 20 种胶片模拟</b>：新增 PRO Neg. Hi/Std、Nostalgic Neg.、REALA ACE、Eterna Bleach Bypass、Monochrome 及 Ye/R/G 滤镜、Acros Ye/R/G、Sepia</li>
+      <li><b>导入改用系统相册</b>：导入时可在「影集」里选 RAW 相册，支持多选批量导入</li>
+      <li><b>风格按品牌筛选</b>：上滑风格页顶部可按品牌/机型筛选，并显示各分类数量</li>
+      <li><b>修复高光/中心过曝</b>：加入高光轮廓校验，亮天空、白车等高光不再纯白溢出，保留层次</li>
+      <li><b>优化原图观感</b>：加入黑点/微对比校准并默认轻锐化，暗部更扎实、细节更清晰，更接近相机直出</li>
+      <li><b>新增自适应自动曝光</b>：高反差/欠曝场景（亮天空+暗地面）默认不再发黑，按画面中间调自动提亮（最多约 +2 EV），正常曝光的照片基本不受影响</li>
+      <li><b>新增暗角调节</b>：调整面板新增「暗角」滑块，双向调节——正值压暗四角营造电影感，负值提亮四角以徕消镜头自带暗角</li>
+      <li><b>修复 DJI 等机型 DNG 整体偏紫</b>：色彩矩阵改用 LibRaw 解码器自身计算的相机→sRGB 矩阵（有 DNG 色彩矩阵在缩略图 IFD、原始 IFD 缺失的情况，原先读错导致偏色）</li>
+      <li>解析器的 SubIFD 偏移数组修正（多子图 DNG）</li>
+      <li>全机型 DCP 色彩适配：内置 1456 个相机/镜头配置，按 RAW 机型自动匹配；已实测 Canon CR2 / Nikon NEF / Sony ARW / Fuji RAF 四类文件</li>
+      <li>修复 Canon「R6m2 → R6 Mark II」这类机型命名差异导致的错配</li>
+      <li>修复导出整体偏暗：解码启用自动曝光归一化，整体亮度提升约 0.9 EV</li>
+      <li>调整面板重置按钮；切换风格自动归零；修复调整滑块闪退</li>
+    </ul>
+  </div>
+
+  <div class="card">
+    <div class="k">安装</div>
+    <ul>
+      <li>下载后用文件管理器打开安装（需允许「安装未知来源应用」）</li>
+      <li>或使用命令行：<code>adb install AnyCamMobile-debug.apk</code></li>
+    </ul>
+  </div>
+
+  <div class="foot">调试版 · 仅用于自测</div>
+</div>
+</body>
+</html>

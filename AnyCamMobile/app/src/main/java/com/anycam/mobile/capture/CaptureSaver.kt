@@ -1,0 +1,167 @@
+package com.anycam.mobile.capture
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.provider.MediaStore
+import androidx.exifinterface.media.ExifInterface
+import com.anycam.mobile.color.LookPreset
+import com.anycam.mobile.color.RowSink
+import com.anycam.mobile.raw.DngMetadata
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Output format for exporting the rendered image. */
+enum class ExportFormat(
+    val label: String,
+    val mime: String,
+    val ext: String,
+    val lossless: Boolean,
+) {
+    JPEG("JPEG", "image/jpeg", "jpg", false),
+    PNG16("PNG 16bit", "image/png", "png", true),
+    TIFF16("TIFF 16bit", "image/tiff", "tif", true),
+}
+
+/** User-selectable export settings. */
+data class ExportOptions(
+    val format: ExportFormat = ExportFormat.JPEG,
+    /** Max output dimension in pixels; 0 = native full resolution. */
+    val maxDim: Int = 0,
+    val jpegQuality: Int = 95,
+)
+
+/**
+ * Saves rendered images to the gallery (MediaStore).
+ * Supports 8-bit JPEG and 16-bit lossless PNG / TIFF.
+ */
+object CaptureSaver {
+
+    /** Saves an 8-bit JPEG, copying a whitelist of EXIF metadata from the source DNG. */
+    fun saveJpeg(
+        context: Context,
+        styledBitmap: Bitmap,
+        quality: Int,
+        sourceMetadata: DngMetadata?,
+        preset: LookPreset,
+        strength: Float,
+        suffix: String = "",
+    ): Uri {
+        val name = fileName(suffix, ExportFormat.JPEG)
+        val tempJpeg = File(context.cacheDir, "export_${System.currentTimeMillis()}.jpg")
+        try {
+            tempJpeg.outputStream().use { out ->
+                styledBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
+            }
+
+            runCatching {
+                val exif = ExifInterface(tempJpeg.absolutePath)
+                sourceMetadata?.let { meta ->
+                    meta.make?.let { exif.setAttribute(ExifInterface.TAG_MAKE, it) }
+                    meta.model?.let { exif.setAttribute(ExifInterface.TAG_MODEL, it) }
+                }
+                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "AnyCam Mobile")
+                exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                exif.setAttribute(
+                    ExifInterface.TAG_USER_COMMENT,
+                    "AnyCam look=${preset.name}; strength=${(strength * 100).toInt()}%",
+                )
+                exif.setAttribute(
+                    ExifInterface.TAG_DATETIME,
+                    SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date()),
+                )
+                exif.saveAttributes()
+            }
+
+            val uri = insertEntry(context, name, ExportFormat.JPEG.mime)
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    tempJpeg.inputStream().use { it.copyTo(out) }
+                } ?: throw IllegalStateException("Cannot open output stream for $uri")
+            } catch (t: Throwable) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw t
+            }
+            finalizeEntry(context, uri)
+            return uri
+        } finally {
+            runCatching { tempJpeg.delete() }
+        }
+    }
+
+    /**
+     * Saves 16-bit-per-channel lossless output. [render] streams display-space RGB16
+     * rows straight into the encoder, so no extra full-size buffer is allocated.
+     */
+    fun saveLossless16(
+        context: Context,
+        width: Int,
+        height: Int,
+        format: ExportFormat,
+        sourceMetadata: DngMetadata?,
+        preset: LookPreset,
+        strength: Float,
+        suffix: String = "",
+        render: (RowSink) -> Unit,
+    ): Uri {
+        require(format.lossless) { "Not a lossless 16-bit format: $format" }
+        val name = fileName(suffix, format)
+        val uri = insertEntry(context, name, format.mime)
+        val os = context.contentResolver.openOutputStream(uri)
+            ?: throw IllegalStateException("Cannot open output stream for $uri")
+        try {
+            val writer: Lossless16.Writer = when (format) {
+                ExportFormat.PNG16 -> Lossless16.Png16Writer(os, width, height)
+                ExportFormat.TIFF16 -> Lossless16.Tiff16Writer(os, width, height)
+                else -> throw IllegalArgumentException("Unsupported format: $format")
+            }
+            render(RowSink { _, row -> writer.writeRow(row) })
+            writer.finish()
+        } catch (t: Throwable) {
+            runCatching { os.close() }
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            throw t
+        }
+        os.close()
+        finalizeEntry(context, uri)
+        return uri
+    }
+
+    private fun fileName(suffix: String, format: ExportFormat): String {
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        return "AnyCam_${stamp}${suffix}.${format.ext}"
+    }
+
+    private fun insertEntry(context: Context, name: String, mime: String): Uri {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            put(MediaStore.Images.Media.DATE_TAKEN, System.currentTimeMillis())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "DCIM/AnyCam")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val resolver = context.contentResolver
+        val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+        return resolver.insert(collection, values)
+            ?: throw IllegalStateException("Cannot create MediaStore entry")
+    }
+
+    private fun finalizeEntry(context: Context, uri: Uri) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.IS_PENDING, 0)
+            }
+            context.contentResolver.update(uri, values, null, null)
+        }
+    }
+}
