@@ -256,15 +256,21 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Basic adjustments (collapsible) -->
+        <!-- Basic adjustments and v1.3.0 advanced controls (collapsible) -->
+        <ScrollView
+            android:id="@+id/adjustScroll"
+            android:layout_width="match_parent"
+            android:layout_height="420dp"
+            android:fillViewport="true"
+            android:visibility="gone">
+
         <LinearLayout
             android:id="@+id/adjustPanel"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingHorizontal="16dp"
-            android:paddingBottom="16dp"
-            android:visibility="gone">
+            android:paddingBottom="16dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -510,6 +516,7 @@
                 android:textColor="#FFD479"
                 android:textSize="13sp" />
         </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 
     <!-- Loading indicator -->

@@ -23,7 +23,9 @@ enum class ExportFormat(
     val lossless: Boolean,
 ) {
     JPEG("JPEG", "image/jpeg", "jpg", false),
+    UHDR_JPEG("Ultra HDR JPEG", "image/jpeg", "jpg", false),
     PNG16("PNG 16bit", "image/png", "png", true),
+    HLG_PNG16("HLG PNG 16bit", "image/png", "png", true),
     TIFF16("TIFF 16bit", "image/tiff", "tif", true),
 }
 
@@ -93,6 +95,56 @@ object CaptureSaver {
         }
     }
 
+    /** Saves an SDR base JPEG and its gain map as one ISO 21496-1 Ultra HDR file. */
+    fun saveUltraHdr(
+        context: Context,
+        sdrBitmap: Bitmap,
+        gainMapBitmap: Bitmap,
+        quality: Int,
+        sourceMetadata: DngMetadata?,
+        preset: LookPreset,
+        strength: Float,
+        suffix: String = "",
+    ): Uri {
+        val stamp = System.currentTimeMillis()
+        val tempPrimary = File(context.cacheDir, "export_uhdr_${stamp}_primary.jpg")
+        val tempGainMap = File(context.cacheDir, "export_uhdr_${stamp}_gain.jpg")
+        try {
+            tempPrimary.outputStream().use { out ->
+                sdrBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
+            }
+            tempGainMap.outputStream().use { out ->
+                gainMapBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+            }
+            runCatching {
+                val exif = ExifInterface(tempPrimary.absolutePath)
+                sourceMetadata?.make?.let { exif.setAttribute(ExifInterface.TAG_MAKE, it) }
+                sourceMetadata?.model?.let { exif.setAttribute(ExifInterface.TAG_MODEL, it) }
+                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "AnyCam Mobile")
+                exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
+                exif.setAttribute(
+                    ExifInterface.TAG_USER_COMMENT,
+                    "AnyCam look=${preset.name}; strength=${(strength * 100).toInt()}%; Ultra HDR",
+                )
+                exif.saveAttributes()
+            }
+            val encoded = UltraHdrJpeg.encodeJpegs(tempPrimary.readBytes(), tempGainMap.readBytes())
+            val uri = insertEntry(context, fileName(suffix, ExportFormat.UHDR_JPEG), ExportFormat.UHDR_JPEG.mime)
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(encoded) }
+                    ?: throw IllegalStateException("Cannot open output stream for $uri")
+            } catch (t: Throwable) {
+                runCatching { context.contentResolver.delete(uri, null, null) }
+                throw t
+            }
+            finalizeEntry(context, uri)
+            return uri
+        } finally {
+            runCatching { tempPrimary.delete() }
+            runCatching { tempGainMap.delete() }
+        }
+    }
+
     /**
      * Saves 16-bit-per-channel lossless output. [render] streams display-space RGB16
      * rows straight into the encoder, so no extra full-size buffer is allocated.
@@ -116,6 +168,7 @@ object CaptureSaver {
         try {
             val writer: Lossless16.Writer = when (format) {
                 ExportFormat.PNG16 -> Lossless16.Png16Writer(os, width, height)
+                ExportFormat.HLG_PNG16 -> Lossless16.Png16Writer(os, width, height, 12, 18)
                 ExportFormat.TIFF16 -> Lossless16.Tiff16Writer(os, width, height)
                 else -> throw IllegalArgumentException("Unsupported format: $format")
             }

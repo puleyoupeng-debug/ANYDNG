@@ -1,6 +1,7 @@
 package com.anycam.mobile
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -31,6 +32,12 @@ import com.anycam.mobile.ui.SheetLookAdapter
 import com.anycam.mobile.capture.CaptureSaver
 import com.anycam.mobile.capture.ExportFormat
 import com.anycam.mobile.capture.ExportOptions
+import com.anycam.mobile.bokeh.BokehEngine
+import com.anycam.mobile.bokeh.BokehLook
+import com.anycam.mobile.bokeh.BokehOptions
+import com.anycam.mobile.bokeh.DepthMap
+import com.anycam.mobile.oppo.OppoEngine
+import com.anycam.mobile.oppo.OppoParams
 import com.anycam.mobile.color.Adjustments
 import com.anycam.mobile.color.ColorEngine
 import com.anycam.mobile.color.DcpProfiles
@@ -66,6 +73,26 @@ class MainActivity : AppCompatActivity() {
     // Decoded state — held for the lifetime of the currently open RAW file.
     @Volatile private var currentRaw: RawImage? = null
     @Volatile private var currentMetadata: DngMetadata? = null
+    @Volatile private var currentDepth: DepthMap? = null
+    private var depthSourceLabel = "未导入深度：平面回退"
+    @Volatile private var bokehEnabled = false
+    @Volatile private var bokehOptions = BokehOptions()
+    private var bokehCacheRaw: RawImage? = null
+    private var bokehCacheDepth: DepthMap? = null
+    private var bokehCacheOptions: BokehOptions? = null
+    private var bokehCacheRgb: ShortArray? = null
+    private var oppoControls: View? = null
+    private lateinit var oppoLmtButton: Button
+    private lateinit var oppoLuxButton: Button
+    private lateinit var bokehToggleButton: Button
+    private lateinit var bokehLookButton: Button
+    private lateinit var bokehLensButton: Button
+    private lateinit var bokehDepthStatus: TextView
+    private lateinit var bokehApertureValue: TextView
+    private lateinit var bokehApertureBar: SeekBar
+    private lateinit var bokehFocusValue: TextView
+    private lateinit var bokehFocusBar: SeekBar
+    private val advancedResetters = mutableListOf<() -> Unit>()
     @Volatile private var neutralDisplayMatrix: FloatArray? = null
     /** Short description of which colour calibration produced the neutral matrix. */
     @Volatile private var colorSourceLabel: String = ""
@@ -129,6 +156,12 @@ class MainActivity : AppCompatActivity() {
         if (!uris.isNullOrEmpty()) startBatchExport(uris)
     }
 
+    private val depthLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) importDepth(uri)
+    }
+
     /** True when the system photo picker (with 全部/影集 albums) is available. */
     private fun photoPickerAvailable(): Boolean =
         ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(this)
@@ -142,6 +175,7 @@ class MainActivity : AppCompatActivity() {
         setupLooks()
         setupStrength()
         setupAdjustments()
+        setupAdvancedControls()
         setupCompare()
         setupButtons()
     }
@@ -230,6 +264,7 @@ class MainActivity : AppCompatActivity() {
         applyStrengthToUi(loadStrength(look.id))
         // Switching style → reset all sliders to neutral.
         resetAdjustments(updateStrengthToo = false)
+        oppoControls?.visibility = if (look.oppoLook != null) View.VISIBLE else View.GONE
         scheduleRender()
     }
 
@@ -363,8 +398,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.adjustToggle.setOnClickListener {
-            val show = binding.adjustPanel.visibility != View.VISIBLE
-            binding.adjustPanel.visibility = if (show) View.VISIBLE else View.GONE
+            val show = binding.adjustScroll.visibility != View.VISIBLE
+            binding.adjustScroll.visibility = if (show) View.VISIBLE else View.GONE
             binding.adjustToggle.text =
                 if (show) "收起" else getString(R.string.adjust)
         }
@@ -373,6 +408,193 @@ class MainActivity : AppCompatActivity() {
             resetAdjustments(updateStrengthToo = false)
             scheduleRender()
         }
+    }
+
+    private fun setupAdvancedControls() {
+        val oppo = advancedGroup("OPPO Master · BasicTone")
+        oppoControls = oppo
+        oppo.visibility = if (currentPreset.oppoLook != null) View.VISIBLE else View.GONE
+        addOppoSlider(oppo, "影调") { v -> adjustments = adjustments.copy(oppoTone = v); scheduleRender() }
+        addOppoSlider(oppo, "饱和度") { v -> adjustments = adjustments.copy(oppoSaturation = v); scheduleRender() }
+        addOppoSlider(oppo, "冷暖") { v -> adjustments = adjustments.copy(oppoWarmth = v); scheduleRender() }
+        addOppoSlider(oppo, "青品") { v -> adjustments = adjustments.copy(oppoTint = v); scheduleRender() }
+        oppoLmtButton = Button(this).apply {
+            setOnClickListener {
+                showChoices(this, listOf("自动") + (0..5).map { "LMT $it" }) { i ->
+                    adjustments = adjustments.copy(oppoLmt = i - 1)
+                    updateOppoLabels()
+                    scheduleRender()
+                }
+            }
+        }
+        oppo.addView(oppoLmtButton)
+        oppoLuxButton = Button(this).apply {
+            setOnClickListener {
+                val luxValues = listOf(50f, 200f, 400f, 800f)
+                showChoices(this, luxValues.map { "Lux ${it.toInt()}" }) { i ->
+                    adjustments = adjustments.copy(oppoLux = luxValues[i])
+                    updateOppoLabels()
+                    scheduleRender()
+                }
+            }
+        }
+        oppo.addView(oppoLuxButton)
+        updateOppoLabels()
+
+        val bokeh = advancedGroup("线性光深度散景")
+        bokehToggleButton = Button(this).apply {
+            setOnClickListener {
+                bokehEnabled = !bokehEnabled
+                if (bokehEnabled && currentDepth == null) {
+                    toast("未导入深度：使用对焦平面回退，不会产生虚化")
+                }
+                bokehChanged()
+            }
+        }
+        bokeh.addView(bokehToggleButton)
+        bokeh.addView(Button(this).apply {
+            text = "导入米制 NPY / 灰度深度图"
+            setOnClickListener { depthLauncher.launch(arrayOf("*/*")) }
+        })
+        bokehDepthStatus = TextView(this).apply {
+            setTextColor(0xCCFFFFFF.toInt())
+            textSize = 12f
+        }
+        bokeh.addView(bokehDepthStatus)
+        bokehLookButton = Button(this).apply {
+            setOnClickListener {
+                val looks = BokehLook.values()
+                showChoices(this, looks.map { it.label }) { i ->
+                    bokehOptions = bokehOptions.copy(look = looks[i])
+                    bokehChanged()
+                }
+            }
+        }
+        bokeh.addView(bokehLookButton)
+        bokehLensButton = Button(this).apply {
+            setOnClickListener {
+                val lenses = listOf(35f to 1.4f, 50f to 1.4f, 85f to 1.4f, 135f to 1.8f)
+                showChoices(this, lenses.map { "${it.first.toInt()} mm f/${it.second}" }) { i ->
+                    bokehOptions = bokehOptions.copy(focalMm = lenses[i].first, fNumber = lenses[i].second)
+                    bokehChanged()
+                }
+            }
+        }
+        bokeh.addView(bokehLensButton)
+
+        val apertureRow = advancedSliderRow("光圈 f/", 213, ((bokehOptions.fNumber * 10f).roundToInt() - 7).coerceIn(0, 213)) { progress ->
+            bokehOptions = bokehOptions.copy(fNumber = (progress + 7) / 10f)
+            bokehChanged()
+        }
+        bokehApertureValue = apertureRow.second
+        bokehApertureBar = apertureRow.third
+        bokeh.addView(apertureRow.first)
+        val focusRow = advancedSliderRow("对焦距离", 200, 0) { progress ->
+            bokehOptions = bokehOptions.copy(focusM = if (progress == 0) null else progress / 10f)
+            bokehChanged()
+        }
+        bokehFocusValue = focusRow.second
+        bokehFocusBar = focusRow.third
+        bokeh.addView(focusRow.first)
+        refreshBokehUi()
+    }
+
+    private fun advancedGroup(title: String): LinearLayout {
+        val group = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        group.addView(sectionLabel(title))
+        binding.adjustPanel.addView(group)
+        return group
+    }
+
+    private fun addOppoSlider(group: LinearLayout, label: String, onChange: (Float) -> Unit) {
+        val row = advancedSliderRow(label, 200, 100, -100) { progress -> onChange((progress - 100).toFloat()) }
+        group.addView(row.first)
+        advancedResetters += {
+            row.third.progress = 100
+            row.second.text = "0"
+        }
+    }
+
+    /** Returns row, numeric value and bar so both user edits and resets stay in sync. */
+    private fun advancedSliderRow(
+        label: String,
+        max: Int,
+        initial: Int,
+        displayOffset: Int = 0,
+        onChange: (Int) -> Unit,
+    ): Triple<LinearLayout, TextView, SeekBar> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        row.addView(TextView(this).apply {
+            text = label
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 12f
+        }, LinearLayout.LayoutParams(dp(76).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
+        val value = TextView(this).apply {
+            setTextColor(0xFFFFFFFF.toInt())
+            textSize = 12f
+            gravity = Gravity.END
+        }
+        val bar = SeekBar(this).apply {
+            this.max = max
+            progress = initial
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    value.text = "${progress + displayOffset}"
+                    onChange(progress)
+                    refreshBokehUi()
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        row.addView(bar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(value, LinearLayout.LayoutParams(dp(64).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
+        value.text = "${initial + displayOffset}"
+        return Triple(row, value, bar)
+    }
+
+    private fun showChoices(anchor: View, labels: List<String>, onSelect: (Int) -> Unit) {
+        val menu = android.widget.PopupMenu(this, anchor)
+        labels.forEachIndexed { i, label -> menu.menu.add(0, i, i, label) }
+        menu.setOnMenuItemClickListener { item -> onSelect(item.itemId); true }
+        menu.show()
+    }
+
+    private fun updateOppoLabels() {
+        if (!::oppoLmtButton.isInitialized || !::oppoLuxButton.isInitialized) return
+        oppoLmtButton.text = if (adjustments.oppoLmt < 0) "LMT：自动" else "LMT：${adjustments.oppoLmt}"
+        oppoLuxButton.text = "Lux：${adjustments.oppoLux.roundToInt()}"
+    }
+
+    private fun refreshBokehUi() {
+        if (!::bokehToggleButton.isInitialized) return
+        bokehToggleButton.text = if (bokehEnabled) "散景：开" else "散景：关"
+        bokehDepthStatus.text = depthSourceLabel
+        bokehLookButton.text = "光斑：${bokehOptions.look.label}"
+        bokehLensButton.text = "镜头：${bokehOptions.focalMm.roundToInt()} mm"
+        val apertureProgress = ((bokehOptions.fNumber * 10f).roundToInt() - 7).coerceIn(0, 213)
+        if (bokehApertureBar.progress != apertureProgress) bokehApertureBar.progress = apertureProgress
+        val focusProgress = bokehOptions.focusM?.let { (it * 10f).roundToInt().coerceIn(1, 200) } ?: 0
+        if (bokehFocusBar.progress != focusProgress) bokehFocusBar.progress = focusProgress
+        bokehApertureValue.text = String.format(Locale.US, "%.1f", bokehOptions.fNumber)
+        bokehFocusValue.text = bokehOptions.focusM?.let { String.format(Locale.US, "%.1f m", it) } ?: "自动"
+    }
+
+    private fun invalidateBokehCache() {
+        bokehCacheRaw = null
+        bokehCacheDepth = null
+        bokehCacheOptions = null
+        bokehCacheRgb = null
+    }
+
+    private fun bokehChanged() {
+        invalidateBokehCache()
+        refreshBokehUi()
+        scheduleRender()
     }
 
     /** Reset all adjustment sliders to their neutral positions. */
@@ -392,6 +614,8 @@ class MainActivity : AppCompatActivity() {
         binding.sharpenValue.text = "0"
         binding.vignetteBar.progress = 100
         binding.vignetteValue.text = "0"
+        advancedResetters.forEach { it() }
+        updateOppoLabels()
         if (updateStrengthToo) applyStrengthToUi(1f)
     }
 
@@ -541,6 +765,85 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun photoFocal(meta: DngMetadata?): Float? =
+        meta?.focalLength35mm?.takeIf { it.isFinite() && it > 0f }
+
+    private fun applyBokeh(rgb: ShortArray, width: Int, height: Int, photoFocalMm: Float?): ShortArray {
+        if (!bokehEnabled) return rgb
+        return BokehEngine.apply(
+            rgb, width, height, currentDepth,
+            bokehOptions.copy(photoFocalMm = photoFocalMm),
+        )
+    }
+
+    private fun previewRgb(raw: RawImage, photoFocalMm: Float?): ShortArray {
+        if (!bokehEnabled) return raw.linearRgb
+        val depth = currentDepth
+        val options = bokehOptions.copy(photoFocalMm = photoFocalMm)
+        val cached = bokehCacheRgb
+        if (cached != null && bokehCacheRaw === raw && bokehCacheDepth === depth && bokehCacheOptions == options) {
+            return cached
+        }
+        val rendered = BokehEngine.apply(raw.linearRgb, raw.width, raw.height, depth, options)
+        bokehCacheRaw = raw
+        bokehCacheDepth = depth
+        bokehCacheOptions = options
+        bokehCacheRgb = rendered
+        return rendered
+    }
+
+    private fun importDepth(uri: Uri) {
+        setLoading(true, "正在导入深度…")
+        ioScope.launch {
+            try {
+                val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalArgumentException("无法读取深度文件")
+                val isNpy = bytes.size > 6 && bytes[0] == 0x93.toByte() &&
+                    bytes[1] == 'N'.code.toByte() && bytes[2] == 'U'.code.toByte() &&
+                    bytes[3] == 'M'.code.toByte() && bytes[4] == 'P'.code.toByte() &&
+                    bytes[5] == 'Y'.code.toByte()
+                val imported: DepthMap
+                val source: String
+                if (isNpy) {
+                    imported = DepthMap.readNpy(bytes)
+                    source = "米制 NPY · ${imported.width}×${imported.height}"
+                } else {
+                    val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        ?: throw IllegalArgumentException("不是有效的 NPY 或灰度图像")
+                    try {
+                        val pixels = IntArray(bmp.width * bmp.height)
+                        bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+                        val gray = ByteArray(pixels.size)
+                        for (i in pixels.indices) {
+                            val c = pixels[i]
+                            val y = (299 * ((c ushr 16) and 0xFF) + 587 * ((c ushr 8) and 0xFF) +
+                                114 * (c and 0xFF)) / 1000
+                            gray[i] = y.toByte()
+                        }
+                        imported = DepthMap.fromGray8(bmp.width, bmp.height, gray)
+                        source = "灰度深度映射 0.1–20 m · ${imported.width}×${imported.height}"
+                    } finally {
+                        bmp.recycle()
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    currentDepth = imported
+                    depthSourceLabel = source
+                    bokehEnabled = true
+                    invalidateBokehCache()
+                    refreshBokehUi()
+                    setLoading(false, null)
+                    scheduleRender()
+                }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    setLoading(false, null)
+                    toast("深度导入失败：${t.message ?: "未知错误"}")
+                }
+            }
+        }
+    }
+
     private fun openRawFile(uri: android.net.Uri) {
         setLoading(true, getString(R.string.loading_copying))
         binding.emptyState.visibility = View.GONE
@@ -574,6 +877,8 @@ class MainActivity : AppCompatActivity() {
                 // such as thin black text; maxDim still caps the stored size.
                 val raw = decoder.decode(cachedFile, halfSize = true, maxDim = 2048, quality = 1)
                 decoder.close()
+                OppoEngine.load(this@MainActivity)
+                invalidateBokehCache()
 
                 // 4. Build the colour matrix. Prefer the file's own DNG matrices (most
                 //    accurate, per-file). Otherwise auto-match a bundled DCP by the
@@ -603,14 +908,15 @@ class MainActivity : AppCompatActivity() {
                     setLoading(true, getString(R.string.loading_rendering))
                 }
                 val adj = adjustments
+                val renderRgb = previewRgb(raw, photoFocal(meta))
                 val neutral = ColorEngine.renderNeutral(
-                    raw.linearRgb, raw.width, raw.height, neutralDisplay, adj,
+                    renderRgb, raw.width, raw.height, neutralDisplay, adj,
                 )
                 val styled = if (currentPreset.id == "none" && currentStrength >= 1f) {
                     neutral
                 } else {
                     ColorEngine.renderStyled(
-                        raw.linearRgb, raw.width, raw.height,
+                        renderRgb, raw.width, raw.height,
                         neutralDisplay, currentPreset, currentStrength, adj,
                     )
                 }
@@ -713,7 +1019,7 @@ class MainActivity : AppCompatActivity() {
         thumbCache.clear()
         sheetCells.values.forEach { it.setImageDrawable(null) }
 
-        val thumb = downsampleRgb16(raw.linearRgb, raw.width, raw.height, 200)
+        val thumb = downsampleRgb16(previewRgb(raw, photoFocal(currentMetadata)), raw.width, raw.height, 200)
         val data = thumb.rgb
         val tw = thumb.w
         val th = thumb.h
@@ -772,8 +1078,9 @@ class MainActivity : AppCompatActivity() {
         renderJob = ioScope.launch {
             var styled: Bitmap? = null
             try {
+                val renderRgb = previewRgb(raw, photoFocal(currentMetadata))
                 styled = ColorEngine.renderStyled(
-                    raw.linearRgb, raw.width, raw.height,
+                    renderRgb, raw.width, raw.height,
                     neutralDisplay, preset, strength, adj,
                 )
                 val hist = computeHistogram(styled)
@@ -897,14 +1204,14 @@ class MainActivity : AppCompatActivity() {
             rightMargin = dp(8).toInt()
         })
         qualityRow.addView(qualityValue, LinearLayout.LayoutParams(dp(36).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
-        qualityRow.visibility = if (format == ExportFormat.JPEG) View.VISIBLE else View.GONE
+        qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG) View.VISIBLE else View.GONE
 
         val fmtRow = chipRow(
-            listOf("JPEG", "PNG 16bit", "TIFF 16bit"),
+            listOf("JPEG", "Ultra HDR", "PNG16", "HLG PNG", "TIFF16"),
             format.ordinal,
         ) { i ->
             format = ExportFormat.values()[i]
-            qualityRow.visibility = if (format == ExportFormat.JPEG) View.VISIBLE else View.GONE
+            qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG) View.VISIBLE else View.GONE
         }
         root.addView(fmtRow)
         root.addView(qualityRow, LinearLayout.LayoutParams(
@@ -995,6 +1302,10 @@ class MainActivity : AppCompatActivity() {
         val strength = currentStrength
         val adj = adjustments
         val nd = neutralDisplayMatrix
+        if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
+            toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
+            return
+        }
 
         binding.saveButton.isEnabled = false
         setLoading(true, "正在导出…")
@@ -1010,38 +1321,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 dims = "${raw.width}×${raw.height}"
 
-                if (opts.format == ExportFormat.JPEG) {
-                    val bmp = if (preset.id == "none" || strength <= 0f) {
-                        ColorEngine.renderNeutral(raw.linearRgb, raw.width, raw.height, nd, adj)
-                    } else {
-                        ColorEngine.renderStyled(
-                            raw.linearRgb, raw.width, raw.height, nd, preset, strength, adj,
-                        )
-                    }
-                    try {
-                        CaptureSaver.saveJpeg(
-                            this@MainActivity, bmp, opts.jpegQuality, meta, preset, strength,
-                        )
-                    } finally {
-                        bmp.recycle()
-                    }
-                } else {
-                    CaptureSaver.saveLossless16(
-                        this@MainActivity, raw.width, raw.height, opts.format,
-                        meta, preset, strength,
-                    ) { sink ->
-                        if (preset.id == "none" || strength <= 0f) {
-                            ColorEngine.renderNeutralRows16(
-                                raw.linearRgb, raw.width, raw.height, nd, adj, sink,
-                            )
-                        } else {
-                            ColorEngine.renderStyledRows16(
-                                raw.linearRgb, raw.width, raw.height, nd,
-                                preset, strength, adj, sink,
-                            )
-                        }
-                    }
-                }
+                exportDecoded(raw, meta, nd, opts, preset, strength, adj)
 
                 withContext(Dispatchers.Main) {
                     setLoading(false, null)
@@ -1059,6 +1339,85 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun oppoParams(preset: LookPreset, strength: Float, adj: Adjustments) = OppoParams(
+        look = preset.oppoLook!!,
+        lmt = adj.oppoLmt,
+        tone = adj.oppoTone,
+        saturation = adj.oppoSaturation,
+        warmth = adj.oppoWarmth,
+        tint = adj.oppoTint,
+        lux = adj.oppoLux,
+        exposure = adj.exposure,
+        temperature = adj.temperature,
+        strength = strength,
+    )
+
+    /** Shared full-resolution export path for single and batch renders. */
+    private fun exportDecoded(
+        raw: RawImage,
+        meta: DngMetadata?,
+        neutralDisplay: FloatArray?,
+        opts: ExportOptions,
+        preset: LookPreset,
+        strength: Float,
+        adj: Adjustments,
+        suffix: String = "",
+    ) {
+        if (preset.oppoLook != null) OppoEngine.load(this)
+        val rgb = applyBokeh(raw.linearRgb, raw.width, raw.height, photoFocal(meta))
+        when (opts.format) {
+            ExportFormat.JPEG -> {
+                val bmp = if (preset.id == "none" || strength <= 0f) {
+                    ColorEngine.renderNeutral(rgb, raw.width, raw.height, neutralDisplay, adj)
+                } else {
+                    ColorEngine.renderStyled(rgb, raw.width, raw.height, neutralDisplay, preset, strength, adj)
+                }
+                try {
+                    CaptureSaver.saveJpeg(this, bmp, opts.jpegQuality, meta, preset, strength, suffix)
+                } finally {
+                    bmp.recycle()
+                }
+            }
+            ExportFormat.UHDR_JPEG -> {
+                require(preset.oppoLook != null) { "Ultra HDR 需要 OPPO 大师风格" }
+                val images = OppoEngine.renderUltraHdr(
+                    rgb, raw.width, raw.height, neutralDisplay, oppoParams(preset, strength, adj),
+                )
+                try {
+                    CaptureSaver.saveUltraHdr(
+                        this, images.sdr, images.gainMap, opts.jpegQuality,
+                        meta, preset, strength, suffix,
+                    )
+                } finally {
+                    images.sdr.recycle()
+                    if (images.gainMap !== images.sdr) images.gainMap.recycle()
+                }
+            }
+            ExportFormat.HLG_PNG16 -> {
+                require(preset.oppoLook != null) { "HLG 需要 OPPO 大师风格" }
+                CaptureSaver.saveLossless16(
+                    this, raw.width, raw.height, opts.format, meta, preset, strength, suffix,
+                ) { sink ->
+                    OppoEngine.renderHlgRows16(
+                        rgb, raw.width, raw.height, neutralDisplay,
+                        oppoParams(preset, strength, adj), sink,
+                    )
+                }
+            }
+            else -> CaptureSaver.saveLossless16(
+                this, raw.width, raw.height, opts.format, meta, preset, strength, suffix,
+            ) { sink ->
+                if (preset.id == "none" || strength <= 0f) {
+                    ColorEngine.renderNeutralRows16(rgb, raw.width, raw.height, neutralDisplay, adj, sink)
+                } else {
+                    ColorEngine.renderStyledRows16(
+                        rgb, raw.width, raw.height, neutralDisplay, preset, strength, adj, sink,
+                    )
+                }
+            }
+        }
+    }
+
     // ---------------- Batch export ----------------
 
     private fun startBatchExport(uris: List<Uri>) {
@@ -1066,6 +1425,10 @@ class MainActivity : AppCompatActivity() {
         val preset = currentPreset
         val strength = currentStrength
         val adj = adjustments
+        if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
+            toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
+            return
+        }
 
         batchJob?.cancel()
         batchJob = ioScope.launch {
@@ -1099,38 +1462,7 @@ class MainActivity : AppCompatActivity() {
                     val nd = dcpMatrix ?: raw.rgbCam ?: dngMatrix
                     val suffix = "_${index + 1}"
 
-                    if (opts.format == ExportFormat.JPEG) {
-                        val bmp = if (preset.id == "none" || strength <= 0f) {
-                            ColorEngine.renderNeutral(raw.linearRgb, raw.width, raw.height, nd, adj)
-                        } else {
-                            ColorEngine.renderStyled(
-                                raw.linearRgb, raw.width, raw.height, nd, preset, strength, adj,
-                            )
-                        }
-                        try {
-                            CaptureSaver.saveJpeg(
-                                this@MainActivity, bmp, opts.jpegQuality, meta, preset, strength, suffix,
-                            )
-                        } finally {
-                            bmp.recycle()
-                        }
-                    } else {
-                        CaptureSaver.saveLossless16(
-                            this@MainActivity, raw.width, raw.height, opts.format,
-                            meta, preset, strength, suffix,
-                        ) { sink ->
-                            if (preset.id == "none" || strength <= 0f) {
-                                ColorEngine.renderNeutralRows16(
-                                    raw.linearRgb, raw.width, raw.height, nd, adj, sink,
-                                )
-                            } else {
-                                ColorEngine.renderStyledRows16(
-                                    raw.linearRgb, raw.width, raw.height, nd,
-                                    preset, strength, adj, sink,
-                                )
-                            }
-                        }
-                    }
+                    exportDecoded(raw, meta, nd, opts, preset, strength, adj, suffix)
                     ok++
                 } catch (t: Throwable) {
                     Log.w(TAG, "Batch export failed for $uri", t)
@@ -1328,6 +1660,8 @@ class MainActivity : AppCompatActivity() {
         styledBitmap = null
         previewBitmap?.let { if (!it.isRecycled) it.recycle() }
         previewBitmap = null
+        currentDepth = null
+        invalidateBokehCache()
         sheetDialog?.dismiss()
         sheetDialog = null
         exportDialog?.dismiss()

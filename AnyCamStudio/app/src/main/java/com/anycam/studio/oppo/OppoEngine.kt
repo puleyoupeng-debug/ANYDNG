@@ -1,0 +1,806 @@
+package com.anycam.studio.oppo
+
+import android.content.Context
+import android.graphics.Bitmap
+import com.anycam.studio.color.RowSink
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+
+/** OPPO Master Mode controls. BasicTone sliders use the asset's native -100..100 axes. */
+data class OppoParams(
+    val look: String = "x9u",
+    /** -1 selects TriggerBIN automatically; 0..5 pins LMTLut0..5. */
+    val lmt: Int = -1,
+    val tone: Float = 0f,
+    val saturation: Float = 0f,
+    val warmth: Float = 0f,
+    val tint: Float = 0f,
+    val lux: Float = 200f,
+    val exposure: Float = 0f,
+    val temperature: Float = 0f,
+    val strength: Float = 1f,
+)
+
+data class OppoUltraHdr(val sdr: Bitmap, val gainMap: Bitmap)
+
+object OppoEngine {
+    private const val ASSET_PATH = "oppo/oppo_master.bin"
+    private const val INV_65535 = 1f / 65535f
+
+    @Volatile
+    private var master: OppoMaster? = null
+
+    val isReady: Boolean
+        get() = master != null
+
+    /** Loads and atomically publishes the parsed asset; repeat calls are no-ops. */
+    fun load(context: Context) {
+        if (master != null) return
+        synchronized(this) {
+            if (master == null) {
+                val bytes = context.assets.open(ASSET_PATH).use { it.readBytes() }
+                master = OppoMasterDecoder.decode(bytes)
+            }
+        }
+    }
+
+    /**
+     * Streams sRGB-encoded RGB16 rows for the existing Android Bitmap/JPEG pipeline.
+     * Internally the look is Display P3 HLG; the local-affine SDR result is converted
+     * from linear Display P3 to sRGB before its final sRGB OETF encoding.
+     */
+    fun renderSdrRows16(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        params: OppoParams,
+        sink: RowSink,
+    ) {
+        val parsed = requireLoaded()
+        validateInput(rgb16, width, height, neutralDisplay, params)
+        val look = prepareLook(parsed, rgb16, width, height, neutralDisplay, params)
+        val small = buildSmallHlg(look, rgb16, width, height)
+        val sdr = SdrRenderer(look, buildAffineMap(small, parsed.tonecurve), width, height)
+        val row = ShortArray(width * 3)
+        val pixel = FloatArray(3)
+        for (y in 0 until height) {
+            var at = y * width * 3
+            var out = 0
+            for (x in 0 until width) {
+                sdr.renderPixel(rgb16, at, x, y, pixel, null, 0, null, 0)
+                row[out] = to16(pixel[0])
+                row[out + 1] = to16(pixel[1])
+                row[out + 2] = to16(pixel[2])
+                at += 3
+                out += 3
+            }
+            sink.onRow(y, row)
+        }
+    }
+
+    /**
+     * Streams Display P3 HLG RGB16 rows (cICP primaries=12, transfer=18 at the writer).
+     * No sRGB conversion is performed on this path.
+     */
+    fun renderHlgRows16(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        params: OppoParams,
+        sink: RowSink,
+    ) {
+        val parsed = requireLoaded()
+        validateInput(rgb16, width, height, neutralDisplay, params)
+        val look = prepareLook(parsed, rgb16, width, height, neutralDisplay, params)
+        val row = ShortArray(width * 3)
+        val hlg = FloatArray(3)
+        for (y in 0 until height) {
+            var at = y * width * 3
+            var out = 0
+            for (x in 0 until width) {
+                look.hlgAt(rgb16, at, hlg)
+                row[out] = to16(hlg[0])
+                row[out + 1] = to16(hlg[1])
+                row[out + 2] = to16(hlg[2])
+                at += 3
+                out += 3
+            }
+            sink.onRow(y, row)
+        }
+    }
+
+    /**
+     * Android Ultra HDR adaptation: sRGB SDR base plus a half-resolution RGB gain map.
+     * Gain is encoded as clamp(ln(HDR/SDR)/ln(5)), i.e. gainMapMax=log2(5).
+     */
+    fun renderUltraHdr(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        params: OppoParams,
+    ): OppoUltraHdr {
+        val parsed = requireLoaded()
+        validateInput(rgb16, width, height, neutralDisplay, params)
+        val look = prepareLook(parsed, rgb16, width, height, neutralDisplay, params)
+        val small = buildSmallHlg(look, rgb16, width, height)
+        val sdrRenderer = SdrRenderer(look, buildAffineMap(small, parsed.tonecurve), width, height)
+        val sdr = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val gainWidth = maxOf(1, width / 2)
+        val gainHeight = maxOf(1, height / 2)
+        val gainMap = Bitmap.createBitmap(gainWidth, gainHeight, Bitmap.Config.ARGB_8888)
+        val pixels = IntArray(width)
+        val encoded = FloatArray(3)
+        // Only two rows are retained. Each gain-map value uses a 2x2 linear-light average.
+        val hdrRows = Array(2) { FloatArray(width * 3) }
+        val sdrRows = Array(2) { FloatArray(width * 3) }
+        val packedGain = IntArray(gainWidth)
+
+        fun emitGainRow(gy: Int, first: Int, second: Int) {
+            val topHdr = hdrRows[first]
+            val botHdr = hdrRows[second]
+            val topSdr = sdrRows[first]
+            val botSdr = sdrRows[second]
+            for (gx in 0 until gainWidth) {
+                val x0 = gx * 2
+                val x1 = minOf(x0 + 1, width - 1)
+                val a0 = x0 * 3
+                val a1 = x1 * 3
+                var r = 0
+                var g = 0
+                var b = 0
+                for (c in 0 until 3) {
+                    val hdrAverage = 0.25f * (
+                        topHdr[a0 + c] + topHdr[a1 + c] +
+                            botHdr[a0 + c] + botHdr[a1 + c]
+                        )
+                    val sdrAverage = 0.25f * (
+                        topSdr[a0 + c] + topSdr[a1 + c] +
+                            botSdr[a0 + c] + botSdr[a1 + c]
+                        )
+                    val ratio = hdrAverage / max(sdrAverage, 1e-6f)
+                    val v = (ln(max(ratio, 1e-6f)) / LN_5).toFloat().coerceIn(0f, 1f)
+                    when (c) {
+                        0 -> r = (v * 255f).roundToInt()
+                        1 -> g = (v * 255f).roundToInt()
+                        else -> b = (v * 255f).roundToInt()
+                    }
+                }
+                packedGain[gx] = OPAQUE or (r shl 16) or (g shl 8) or b
+            }
+            gainMap.setPixels(packedGain, 0, gainWidth, 0, gy, gainWidth, 1)
+        }
+
+        for (y in 0 until height) {
+            val buffer = y and 1
+            val hdrRow = hdrRows[buffer]
+            val sdrRow = sdrRows[buffer]
+            var at = y * width * 3
+            for (x in 0 until width) {
+                sdrRenderer.renderPixel(
+                    rgb16, at, x, y, encoded,
+                    hdrRow, x * 3, sdrRow, x * 3,
+                )
+                val r = (encoded[0].coerceIn(0f, 1f) * 255f).roundToInt()
+                val g = (encoded[1].coerceIn(0f, 1f) * 255f).roundToInt()
+                val b = (encoded[2].coerceIn(0f, 1f) * 255f).roundToInt()
+                pixels[x] = OPAQUE or (r shl 16) or (g shl 8) or b
+                at += 3
+            }
+            sdr.setPixels(pixels, 0, width, 0, y, width, 1)
+            if ((y and 1) == 1) emitGainRow(y / 2, 0, 1)
+        }
+        if (height == 1) emitGainRow(0, 0, 0)
+        return OppoUltraHdr(sdr, gainMap)
+    }
+
+    private fun requireLoaded(): OppoMaster = master
+        ?: throw IllegalStateException("OPPO look is not loaded; call OppoEngine.load(context) first")
+
+    private fun validateInput(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        params: OppoParams,
+    ) {
+        require(width > 0 && height > 0) { "OPPO render dimensions must be positive" }
+        val expected = width.toLong() * height.toLong() * 3L
+        require(expected <= Int.MAX_VALUE && rgb16.size.toLong() == expected) {
+            "RGB16 buffer size does not match dimensions"
+        }
+        require(neutralDisplay == null || neutralDisplay.size == 9) {
+            "neutralDisplay must be a row-major 3x3 matrix"
+        }
+        require(neutralDisplay == null || neutralDisplay.all { it.isFinite() }) {
+            "neutralDisplay must contain only finite values"
+        }
+        require(params.lux.isFinite() && params.exposure.isFinite() && params.temperature.isFinite())
+        require(params.tone.isFinite() && params.saturation.isFinite())
+        require(params.warmth.isFinite() && params.tint.isFinite() && params.strength.isFinite())
+        require(params.lmt == -1 || params.lmt in 0..5) { "OPPO lmt must be -1 (auto) or 0..5" }
+    }
+
+    private fun prepareLook(
+        master: OppoMaster,
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        params: OppoParams,
+    ): LookRenderer {
+        val slots = master.slotsFor(params.look)
+        val look = LookRenderer(master, neutralDisplay, params)
+        val weights = if (params.lmt == -1) {
+            autoLmtWeights(master, look, rgb16, width, height)
+        } else {
+            FloatArray(6).also { it[params.lmt] = 1f }
+        }
+        look.composeLut(slots, weights)
+        return look
+    }
+
+    private fun to16(value: Float): Short =
+        (value.coerceIn(0f, 1f) * 65535f).roundToInt().toShort()
+
+    private const val OPAQUE = -0x1000000
+    private val LN_5 = ln(5.0)
+}
+
+private const val X9U_BASELINE_EV = 2f
+private const val HLG_A = 0.17883277f
+private const val HLG_B = 0.28466892f
+private const val HLG_C = 0.55991073f
+private const val HDR_REF_SCALE = 1000f / 203f
+private const val HDR_SMALL_MAX = 512
+
+private class LookRenderer(
+    private val master: OppoMaster,
+    neutralDisplay: FloatArray?,
+    params: OppoParams,
+) {
+    private val slotsArePrepared get() = composed != null
+    private var composed: FloatArray? = null
+    private val basicParams = params
+    private val strength = params.strength.coerceIn(0f, 1f)
+    private val cap = master.cap
+    private val luxBlend = params.lux > master.luxThreshold
+    private val code = FloatArray(3)
+    private val styled = FloatArray(3)
+
+    // With no external X9U Adobe DCP, the supplied camera->linear-sRGB calibration
+    // matrix deliberately replaces the upstream dual-DCP bridge. It is already WB calibrated.
+    private val m0: Float
+    private val m1: Float
+    private val m2: Float
+    private val m3: Float
+    private val m4: Float
+    private val m5: Float
+    private val m6: Float
+    private val m7: Float
+    private val m8: Float
+    private val exposure: Float
+    private val gainR: Float
+    private val gainB: Float
+    private val ccm: FloatArray
+
+    init {
+        val m = neutralDisplay ?: IDENTITY
+        m0 = m[0]; m1 = m[1]; m2 = m[2]
+        m3 = m[3]; m4 = m[4]; m5 = m[5]
+        m6 = m[6]; m7 = m[7]; m8 = m[8]
+        exposure = 2.0.pow((params.exposure - X9U_BASELINE_EV).toDouble()).toFloat()
+        require(exposure.isFinite()) { "OPPO exposure is too large" }
+        gainR = (1f + params.temperature * 0.22f).coerceAtLeast(0.05f)
+        gainB = (1f - params.temperature * 0.22f).coerceAtLeast(0.05f)
+        // No DNG scene-CCT input is present in this API. Use nominal 5500 K and let the
+        // basic temperature control trim the CCT region in addition to its WB gain.
+        val cct = (5500f / (1f + 0.5f * params.temperature).coerceAtLeast(0.2f))
+            .coerceIn(1000f, 12000f)
+        ccm = master.interpolateCcm(params.lux, cct)
+    }
+
+    fun composeLut(slots: Array<FloatArray>, weights: FloatArray) {
+        check(!slotsArePrepared) { "OPPO LUT already composed" }
+        var base: FloatArray? = null
+        for (i in 0 until 6) {
+            if (weights[i] == 1f) {
+                base = slots[i]
+                break
+            }
+        }
+        if (base == null) {
+            val mixed = FloatArray(OPPO_LMT_VALUES)
+            for (slot in 0 until 6) {
+                val w = weights[slot]
+                if (w == 0f) continue
+                val table = slots[slot]
+                for (i in mixed.indices) mixed[i] += table[i] * w
+            }
+            base = mixed
+        }
+        composed = composeBasicTone(base, master.sc, master.cwcm, basicParams)
+    }
+
+    fun copyCode(out: FloatArray) {
+        out[0] = code[0]
+        out[1] = code[1]
+        out[2] = code[2]
+    }
+
+    fun frontAt(rgb16: ShortArray, at: Int) {
+        val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
+        val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
+        val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
+        val nr = m0 * r + m1 * g + m2 * b
+        val ng = m3 * r + m4 * g + m5 * b
+        val nb = m6 * r + m7 * g + m8 * b
+        val er = nr * exposure * gainR
+        val eg = ng * exposure
+        val eb = nb * exposure * gainB
+        val lr = ccm[0] * er + ccm[1] * eg + ccm[2] * eb
+        val lg = ccm[3] * er + ccm[4] * eg + ccm[5] * eb
+        val lb = ccm[6] * er + ccm[7] * eg + ccm[8] * eb
+        encodeMain(lr, lg, lb)
+    }
+
+    fun hlgAt(rgb16: ShortArray, at: Int, out: FloatArray) {
+        frontAt(rgb16, at)
+        sampleTrilinear(composed!!, OPPO_LMT_SIZE, code[0], code[1], code[2], styled)
+        // Strength blends against unstyled ProProc code, so zero truly bypasses BasicTone.
+        out[0] = code[0] + (styled[0] - code[0]) * strength
+        out[1] = code[1] + (styled[1] - code[1]) * strength
+        out[2] = code[2] + (styled[2] - code[2]) * strength
+    }
+
+    private fun encodeMain(r0: Float, g0: Float, b0: Float) {
+        val r = r0.coerceIn(0f, 1f)
+        val g = g0.coerceIn(0f, 1f)
+        val b = b0.coerceIn(0f, 1f)
+        val oriR = master.builtin[(r * 65535f).toInt().coerceIn(0, 65535)]
+        val oriG = master.builtin[(g * 65535f).toInt().coerceIn(0, 65535)]
+        val oriB = master.builtin[(b * 65535f).toInt().coerceIn(0, 65535)]
+        if (!luxBlend) {
+            code[0] = min(oriR, cap)
+            code[1] = min(oriG, cap)
+            code[2] = min(oriB, cap)
+            return
+        }
+        val mn = min(r, min(g, b))
+        val md = when {
+            r >= g && r >= b -> max(g, b)
+            g >= r && g >= b -> max(r, b)
+            else -> max(r, g)
+        }
+        val spread = (md - mn).coerceIn(0f, 1f) + 1e-9f
+        val gray = 0.299f * r + 0.587f * g + 0.114f * b
+        val g1 = master.builtin[(gray * 65535f).toInt().coerceIn(0, 65535)]
+        val grayPow = gray.pow(1f / 2.2f).coerceIn(1e-9f, 1f)
+        val ratio = g1 / grayPow
+        code[0] = luxChannel(r, oriR, spread, ratio)
+        code[1] = luxChannel(g, oriG, spread, ratio)
+        code[2] = luxChannel(b, oriB, spread, ratio)
+    }
+
+    private fun luxChannel(v: Float, ori: Float, spread: Float, ratio: Float): Float {
+        val d = (1f - (0.01f - v).coerceIn(0f, 0.01f) * 90f).coerceIn(0f, 1f)
+        val d2 = d * d * d
+        val weight = spread.pow(d2)
+        val grayValue = (v.pow(1f / 2.2f) * ratio).coerceIn(0f, 1f)
+        return min(ori * (1f - weight) + grayValue * weight, cap)
+    }
+
+    private companion object {
+        private const val INV_65535 = 1f / 65535f
+        private val IDENTITY = floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f)
+    }
+}
+
+private fun composeBasicTone(
+    base: FloatArray,
+    scTables: Array<FloatArray>,
+    cwcmTables: Array<FloatArray>,
+    params: OppoParams,
+): FloatArray {
+    val useSc = kotlin.math.abs(params.tone) >= 1e-4f || kotlin.math.abs(params.saturation) >= 1e-4f
+    val useCwcm = kotlin.math.abs(params.warmth) >= 1e-4f || kotlin.math.abs(params.tint) >= 1e-4f
+    if (!useSc && !useCwcm) return base
+    val sc = if (useSc) blendGrid3x3(scTables, params.saturation, params.tone) else null
+    val cwcm = if (useCwcm) blendGrid3x3(cwcmTables, params.warmth, params.tint) else null
+    val result = FloatArray(OPPO_LMT_VALUES)
+    val plane = OPPO_LMT_SIZE * OPPO_LMT_SIZE * OPPO_LMT_SIZE
+    val a = FloatArray(3)
+    val b = FloatArray(3)
+    for (i in 0 until plane) {
+        var r = base[i]
+        var g = base[plane + i]
+        var bl = base[2 * plane + i]
+        if (sc != null) {
+            sampleTrilinear(sc, OPPO_GRID_SIZE, r, g, bl, a)
+            r = a[0]; g = a[1]; bl = a[2]
+        }
+        if (cwcm != null) {
+            sampleTrilinear(cwcm, OPPO_GRID_SIZE, r, g, bl, b)
+            r = b[0]; g = b[1]; bl = b[2]
+        }
+        result[i] = r
+        result[plane + i] = g
+        result[2 * plane + i] = bl
+    }
+    return result
+}
+
+private fun blendGrid3x3(tables: Array<FloatArray>, axis1: Float, axis2: Float): FloatArray {
+    val ur = axis1.coerceIn(-100f, 100f) / 100f + 1f
+    val uc = axis2.coerceIn(-100f, 100f) / 100f + 1f
+    val r0 = if (ur < 1f) 0 else 1
+    val c0 = if (uc < 1f) 0 else 1
+    val r1 = minOf(r0 + 1, 2)
+    val c1 = minOf(c0 + 1, 2)
+    val fr = ur - r0
+    val fc = uc - c0
+    val w00 = (1f - fr) * (1f - fc)
+    val w01 = (1f - fr) * fc
+    val w10 = fr * (1f - fc)
+    val w11 = fr * fc
+    val t00 = tables[r0 * 3 + c0]
+    val t01 = tables[r0 * 3 + c1]
+    val t10 = tables[r1 * 3 + c0]
+    val t11 = tables[r1 * 3 + c1]
+    return FloatArray(OPPO_GRID_VALUES) { i ->
+        t00[i] * w00 + t01[i] * w01 + t10[i] * w10 + t11[i] * w11
+    }
+}
+
+private fun autoLmtWeights(
+    master: OppoMaster,
+    renderer: LookRenderer,
+    rgb16: ShortArray,
+    width: Int,
+    height: Int,
+): FloatArray {
+    val sampleWidth = (width + 7) / 8
+    val sampleHeight = (height + 7) / 8
+    val samples = FloatArray(sampleWidth * sampleHeight)
+    val inverse = buildInverseBuiltin(master.builtin, 4096)
+    var count = 0
+    var sum = 0.0
+    val code = FloatArray(3)
+    for (y in 0 until height step 8) {
+        for (x in 0 until width step 8) {
+            renderer.frontAt(rgb16, (y * width + x) * 3)
+            renderer.copyCode(code)
+            val r = inverseBuiltin(inverse, master.builtin.last(), code[0])
+            val g = inverseBuiltin(inverse, master.builtin.last(), code[1])
+            val b = inverseBuiltin(inverse, master.builtin.last(), code[2])
+            val yLin = 0.299f * r + 0.587f * g + 0.114f * b
+            samples[count++] = yLin
+            sum += yLin.toDouble()
+        }
+    }
+    samples.sort()
+    val qHi = percentile(samples, 0.97f)
+    val qLo = percentile(samples, 0.30f)
+    var brightSum = 0.0
+    var darkSum = 0.0
+    var brightCount = 0
+    var darkCount = 0
+    for (v in samples) {
+        if (v >= qHi) { brightSum += v.toDouble(); brightCount++ }
+        if (v <= qLo) { darkSum += v.toDouble(); darkCount++ }
+    }
+    val bright = if (brightCount != 0) (brightSum / brightCount).toFloat() else qHi
+    val dark = if (darkCount != 0) (darkSum / darkCount).toFloat() else qLo
+    val avgLuma = (sum / count).toFloat() * 255f * 4f
+    val ratio = bright / max(dark, 1e-4f)
+    return triggerLmtWeights(avgLuma, ratio, master.trigX, master.trigY)
+}
+
+private fun buildInverseBuiltin(builtin: FloatArray, size: Int): FloatArray {
+    val maxCode = builtin.last()
+    return FloatArray(size + 1) { i ->
+        val code = maxCode * i / size
+        var lo = 0
+        var hi = builtin.lastIndex
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (builtin[mid] < code) lo = mid + 1 else hi = mid
+        }
+        if (lo == 0) 0f else {
+            val a = builtin[lo - 1]
+            val b = builtin[lo]
+            val f = if (b > a) (code - a) / (b - a) else 0f
+            ((lo - 1).toFloat() + f.coerceIn(0f, 1f)) / 65535f
+        }
+    }
+}
+
+private fun inverseBuiltin(table: FloatArray, maxCode: Float, code: Float): Float {
+    val p = (code / maxCode).coerceIn(0f, 1f) * (table.size - 1)
+    val i = p.toInt()
+    val j = minOf(i + 1, table.lastIndex)
+    return table[i] + (table[j] - table[i]) * (p - i)
+}
+
+private fun percentile(sorted: FloatArray, fraction: Float): Float {
+    val p = fraction * (sorted.size - 1)
+    val lo = p.toInt()
+    val hi = minOf(lo + 1, sorted.lastIndex)
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * (p - lo)
+}
+
+private class AxisMap(source: Int, destination: Int) {
+    val first = IntArray(source)
+    val second = IntArray(source)
+    val firstWeight = FloatArray(source)
+    val secondWeight = FloatArray(source)
+    val norm = FloatArray(destination)
+
+    init {
+        for (i in 0 until source) {
+            val left = i.toDouble() * destination / source
+            val right = (i + 1).toDouble() * destination / source
+            val a = floor(left).toInt().coerceIn(0, destination - 1)
+            val b = minOf(a + 1, destination - 1)
+            val wa = (minOf(right, (a + 1).toDouble()) - left).coerceAtLeast(0.0).toFloat()
+            val wb = (right - maxOf(left, (a + 1).toDouble())).coerceAtLeast(0.0).toFloat()
+            first[i] = a
+            second[i] = if (wb > 0f) b else a
+            firstWeight[i] = wa
+            secondWeight[i] = wb
+            norm[a] += wa
+            if (wb > 0f) norm[b] += wb
+        }
+    }
+}
+
+private class SmallHlg(val width: Int, val height: Int, val data: FloatArray)
+
+private fun buildSmallHlg(
+    renderer: LookRenderer,
+    rgb16: ShortArray,
+    width: Int,
+    height: Int,
+): SmallHlg {
+    val maxDimension = max(width, height)
+    var sh = height
+    var sw = width
+    if (maxDimension > HDR_SMALL_MAX) {
+        if (min(width, height).toFloat() / maxDimension <= 0.8f) {
+            if (height > width) { sh = HDR_SMALL_MAX; sw = HDR_SMALL_MAX * 3 / 4 }
+            else { sh = HDR_SMALL_MAX * 3 / 4; sw = HDR_SMALL_MAX }
+        } else {
+            val scale = HDR_SMALL_MAX.toFloat() / maxDimension
+            sh = (scale * height).toInt()
+            sw = (scale * width).toInt()
+        }
+        sh = sh.coerceIn(1, height)
+        sw = sw.coerceIn(1, width)
+    }
+    val small = FloatArray(3 * sh * sw)
+    val plane = sh * sw
+    val xm = AxisMap(width, sw)
+    val ym = AxisMap(height, sh)
+    val hlg = FloatArray(3)
+    for (y in 0 until height) {
+        for (x in 0 until width) {
+            renderer.hlgAt(rgb16, (y * width + x) * 3, hlg)
+            for (yy in 0 until 2) {
+                val wy = if (yy == 0) ym.firstWeight[y] else ym.secondWeight[y]
+                if (wy == 0f) continue
+                val oy = if (yy == 0) ym.first[y] else ym.second[y]
+                for (xx in 0 until 2) {
+                    val wx = if (xx == 0) xm.firstWeight[x] else xm.secondWeight[x]
+                    if (wx == 0f) continue
+                    val ox = if (xx == 0) xm.first[x] else xm.second[x]
+                    val at = oy * sw + ox
+                    val w = wy * wx
+                    small[at] += hlg[0] * w
+                    small[plane + at] += hlg[1] * w
+                    small[2 * plane + at] += hlg[2] * w
+                }
+            }
+        }
+    }
+    for (y in 0 until sh) {
+        for (x in 0 until sw) {
+            val at = y * sw + x
+            val norm = ym.norm[y] * xm.norm[x]
+            small[at] /= norm
+            small[plane + at] /= norm
+            small[2 * plane + at] /= norm
+        }
+    }
+    return SmallHlg(sw, sh, small)
+}
+
+private class AffineMap(val width: Int, val height: Int, val a: FloatArray, val b: FloatArray)
+
+/**
+ * CPU/Android HDRTransform adaptation. The upstream multi-scale guided decomposition is
+ * replaced by a direct HLG/OOTF + tonecurve target and the same local linear regression:
+ * target ~= a * HLG + b. A 512-long-edge working image bounds memory, then a/b are
+ * bilinearly sampled at full resolution. This remains content-dependent local affine HDR.
+ */
+private fun buildAffineMap(small: SmallHlg, tonecurve: FloatArray): AffineMap {
+    val w = small.width
+    val h = small.height
+    val plane = w * h
+    val target = FloatArray(3 * plane)
+    for (i in 0 until plane) {
+        val hr = small.data[i].coerceIn(0f, 1f)
+        val hg = small.data[plane + i].coerceIn(0f, 1f)
+        val hb = small.data[2 * plane + i].coerceIn(0f, 1f)
+        val lr = hlgEotf(hr)
+        val lg = hlgEotf(hg)
+        val lb = hlgEotf(hb)
+        val y = (0.2627f * lr + 0.6780f * lg + 0.0593f * lb).coerceAtLeast(0f)
+        val ootf = y.pow(0.2f)
+        val dr = srgbOetf((lr * ootf).coerceIn(0f, 1f))
+        val dg = srgbOetf((lg * ootf).coerceIn(0f, 1f))
+        val db = srgbOetf((lb * ootf).coerceIn(0f, 1f))
+        val denominator = 0.299f * dr + 0.587f * dg + 0.114f * db + EPS
+        val tr = tonecurve[(hr * 1023f + 0.5f).toInt().coerceIn(0, 1023)]
+        val tg = tonecurve[(hg * 1023f + 0.5f).toInt().coerceIn(0, 1023)]
+        val tb = tonecurve[(hb * 1023f + 0.5f).toInt().coerceIn(0, 1023)]
+        val tone = 0.299f * tr + 0.587f * tg + 0.114f * tb
+        target[i] = (tone * dr / denominator).coerceIn(0f, 1f)
+        target[plane + i] = (tone * dg / denominator).coerceIn(0f, 1f)
+        target[2 * plane + i] = (tone * db / denominator).coerceIn(0f, 1f)
+    }
+    val a = FloatArray(3 * plane)
+    val b = FloatArray(3 * plane)
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            val at = y * w + x
+            for (c in 0 until 3) {
+                val offset = c * plane
+                var mi = 0f
+                var mp = 0f
+                var ii = 0f
+                var ip = 0f
+                for (dy in -1..1) {
+                    val sy = reflect101(y + dy, h)
+                    for (dx in -1..1) {
+                        val sx = reflect101(x + dx, w)
+                        val index = offset + sy * w + sx
+                        val guide = small.data[index]
+                        val source = target[index]
+                        mi += guide
+                        mp += source
+                        ii += guide * guide
+                        ip += guide * source
+                    }
+                }
+                mi /= 9f; mp /= 9f; ii /= 9f; ip /= 9f
+                val coefficient = (ip - mi * mp) / (ii - mi * mi + 1e-7f)
+                a[offset + at] = coefficient
+                b[offset + at] = mp - coefficient * mi
+            }
+        }
+    }
+    return AffineMap(w, h, a, b)
+}
+
+private class SdrRenderer(
+    private val look: LookRenderer,
+    private val affine: AffineMap,
+    private val fullWidth: Int,
+    private val fullHeight: Int,
+) {
+    private val hlg = FloatArray(3)
+    private val p3 = FloatArray(3)
+    private val srgb = FloatArray(3)
+
+    fun renderPixel(
+        rgb16: ShortArray,
+        at: Int,
+        x: Int,
+        y: Int,
+        encoded: FloatArray,
+        hdrLinear: FloatArray?,
+        hdrOffset: Int,
+        sdrLinear: FloatArray?,
+        sdrOffset: Int,
+    ) {
+        look.hlgAt(rgb16, at, hlg)
+        applyAffine(hlg, p3, x, y)
+        val pr = srgbEotf(p3[0])
+        val pg = srgbEotf(p3[1])
+        val pb = srgbEotf(p3[2])
+        p3ToSrgbLinear(pr, pg, pb, srgb)
+        // Only the display base is clipped; gain-map denominators retain above-range linear light.
+        encoded[0] = srgbOetf(srgb[0].coerceAtMost(1f))
+        encoded[1] = srgbOetf(srgb[1].coerceAtMost(1f))
+        encoded[2] = srgbOetf(srgb[2].coerceAtMost(1f))
+        if (sdrLinear != null) {
+            sdrLinear[sdrOffset] = srgb[0]
+            sdrLinear[sdrOffset + 1] = srgb[1]
+            sdrLinear[sdrOffset + 2] = srgb[2]
+        }
+        if (hdrLinear != null) {
+            val lr = hlgEotf(hlg[0])
+            val lg = hlgEotf(hlg[1])
+            val lb = hlgEotf(hlg[2])
+            val yy = (0.2627f * lr + 0.6780f * lg + 0.0593f * lb).coerceAtLeast(0f)
+            val scale = yy.pow(0.2f) * HDR_REF_SCALE
+            val hr = lr * scale
+            val hg = lg * scale
+            val hb = lb * scale
+            p3ToSrgbLinear(hr, hg, hb, srgb)
+            hdrLinear[hdrOffset] = srgb[0]
+            hdrLinear[hdrOffset + 1] = srgb[1]
+            hdrLinear[hdrOffset + 2] = srgb[2]
+        }
+    }
+
+    private fun applyAffine(input: FloatArray, out: FloatArray, x: Int, y: Int) {
+        val w = affine.width
+        val h = affine.height
+        val plane = w * h
+        val sx = (x + 0.5f) * w / fullWidth - 0.5f
+        val sy = (y + 0.5f) * h / fullHeight - 0.5f
+        val x0 = floor(sx).toInt()
+        val y0 = floor(sy).toInt()
+        val fx = sx - x0
+        val fy = sy - y0
+        val xa = x0.coerceIn(0, w - 1)
+        val xb = (x0 + 1).coerceIn(0, w - 1)
+        val ya = y0.coerceIn(0, h - 1)
+        val yb = (y0 + 1).coerceIn(0, h - 1)
+        val i00 = ya * w + xa
+        val i01 = ya * w + xb
+        val i10 = yb * w + xa
+        val i11 = yb * w + xb
+        for (c in 0 until 3) {
+            val offset = c * plane
+            val a0 = affine.a[offset + i00] + (affine.a[offset + i01] - affine.a[offset + i00]) * fx
+            val a1 = affine.a[offset + i10] + (affine.a[offset + i11] - affine.a[offset + i10]) * fx
+            val b0 = affine.b[offset + i00] + (affine.b[offset + i01] - affine.b[offset + i00]) * fx
+            val b1 = affine.b[offset + i10] + (affine.b[offset + i11] - affine.b[offset + i10]) * fx
+            val a = a0 + (a1 - a0) * fy
+            val b = b0 + (b1 - b0) * fy
+            out[c] = (a * input[c] + b).coerceIn(0f, 1f)
+        }
+    }
+}
+
+internal fun p3ToSrgbLinear(r: Float, g: Float, b: Float, out: FloatArray) {
+    out[0] = (1.2247453f * r - 0.22490439f * g).coerceAtLeast(0f)
+    out[1] = (-0.04205797f * r + 1.042081f * g).coerceAtLeast(0f)
+    out[2] = (-0.01964227f * r - 0.07865486f * g + 1.0985372f * b).coerceAtLeast(0f)
+}
+
+private fun reflect101(value: Int, size: Int): Int = when {
+    size == 1 -> 0
+    value < 0 -> -value
+    value >= size -> 2 * size - 2 - value
+    else -> value
+}
+
+private fun hlgEotf(value: Float): Float = if (value <= 0.5f) {
+    value * value / 3f
+} else {
+    (exp((value - HLG_C) / HLG_A) + HLG_B) / 12f
+}.coerceAtLeast(0f)
+
+private fun srgbOetf(value: Float): Float = if (value < 0.0030412825601275209f) {
+    value * 12.92f
+} else {
+    value.coerceAtLeast(0f).pow(1f / 2.4f) * 1.0550107189475866f - 0.0550107189475866f
+}.coerceAtLeast(0f)
+
+private fun srgbEotf(value: Float): Float = if (value <= 0.04045f) {
+    value / 12.92f
+} else {
+    ((value + 0.0550107189475866f) / 1.0550107189475866f).coerceAtLeast(0f).pow(2.4f)
+}
+
+private const val EPS = 0.00000011920929f

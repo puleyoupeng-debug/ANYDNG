@@ -24,6 +24,8 @@ object Lossless16 {
         private val out: OutputStream,
         private val width: Int,
         private val height: Int,
+        private val cicpPrimaries: Int? = null,
+        private val cicpTransfer: Int = 0,
     ) : Writer {
 
         private val deflater = Deflater(Deflater.BEST_COMPRESSION)
@@ -43,6 +45,11 @@ object Lossless16 {
             ihdr[11] = 0        // filter
             ihdr[12] = 0        // interlace
             writeChunk("IHDR", ihdr)
+            cicpPrimaries?.let { primaries ->
+                require(primaries in 0..255 && cicpTransfer in 0..255)
+                // ITU-T H.273 code points, RGB matrix and full range.
+                writeChunk("cICP", byteArrayOf(primaries.toByte(), cicpTransfer.toByte(), 0, 1))
+            }
         }
 
         override fun writeRow(row: ShortArray) {

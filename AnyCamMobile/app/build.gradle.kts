@@ -12,8 +12,8 @@ android {
         applicationId = "com.anycam.mobile"
         minSdk = 28
         targetSdk = 34
-        versionCode = 28
-        versionName = "3.25"
+        versionCode = 130
+        versionName = "1.3.0"
 
         externalNativeBuild {
             cmake {
@@ -88,4 +88,6 @@ dependencies {
 
     // Pinch-to-zoom ImageView
     implementation("com.github.chrisbanes:PhotoView:2.3.0")
+
+    testImplementation("junit:junit:4.13.2")
 }

@@ -309,9 +309,28 @@ object Looks {
         grain = 0.10f,
     )
 
+    // ---- OPPO Master Mode (v1.3.0) ----
+    val OPPO_X9U = LookPreset(
+        id = "oppo_x9u", name = "Find X9 Ultra 大师", category = "OPPO 大师",
+        description = "X9U 23mm 主摄矩阵、ProProc 编码与场景自适应六槽 LMT。",
+        oppoLook = "x9u",
+    )
+    val OPPO_X8U = LookPreset(
+        id = "oppo_x8u", name = "Find X8 Ultra 大师", category = "OPPO 大师",
+        description = "Find X8 Ultra 原厂 LMT 映射到六槽 BasicTone。",
+        oppoLook = "x8u",
+    )
+    val OPPO_X7U = LookPreset(
+        id = "oppo_x7u", name = "Find X7 Ultra 大师", category = "OPPO 大师",
+        description = "Find X7 Ultra 大师色彩 LMT。",
+        oppoLook = "x7u",
+    )
+
     /** Ordered catalog shown in the picker. */
     val ALL: List<LookPreset> = listOf(
         NONE,
+        // OPPO Master Mode
+        OPPO_X9U, OPPO_X8U, OPPO_X7U,
         // Fuji — all 20 X100VI film simulations
         FUJI_PROVIA, FUJI_VELVIA, FUJI_CLASSIC_CHROME, FUJI_ASTIA,
         FUJI_ETERNA, FUJI_CLASSIC_NEG,

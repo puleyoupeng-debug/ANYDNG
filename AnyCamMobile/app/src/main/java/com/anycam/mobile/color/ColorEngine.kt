@@ -1,6 +1,8 @@
 package com.anycam.mobile.color
 
 import android.graphics.Bitmap
+import com.anycam.mobile.oppo.OppoEngine
+import com.anycam.mobile.oppo.OppoParams
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -24,6 +26,13 @@ data class Adjustments(
     val sharpen: Float = 0f,
     /** Vignette amount in [-1, 1]: 0 = off, >0 darkens corners, <0 brightens them. */
     val vignette: Float = 0f,
+    /** OPPO Master BasicTone controls; -1 selects scene-adaptive LMT. */
+    val oppoLmt: Int = -1,
+    val oppoTone: Float = 0f,
+    val oppoSaturation: Float = 0f,
+    val oppoWarmth: Float = 0f,
+    val oppoTint: Float = 0f,
+    val oppoLux: Float = 200f,
 )
 
 /** Receives one row of interleaved RGB16 (display space) at a time. */
@@ -359,6 +368,54 @@ object ColorEngine {
 
     // ---------------- Styled ----------------
 
+    /** OPPO Master output with the shared spatial and finishing adjustments. */
+    private fun renderOppoRows16(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        preset: LookPreset,
+        strength: Float,
+        adj: Adjustments,
+        sink: RowSink,
+    ) {
+        val filter = spatialFilterOrNull(width, adj, sink)
+        val vig = if (adj.vignette != 0f) Vignette(width, height, adj.vignette) else null
+        val reshape = adj.shadows != 0f || adj.highlights != 0f || vig != null
+        val target = RowSink { y, row ->
+            if (reshape) {
+                var x = 0
+                var j = 0
+                while (j < row.size) {
+                    val vf = vig?.factor(x, y) ?: 1f
+                    row[j] = v16(tone((row[j].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
+                    row[j + 1] = v16(tone((row[j + 1].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
+                    row[j + 2] = v16(tone((row[j + 2].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
+                    j += 3
+                    x++
+                }
+            }
+            filter.onRow(y, row)
+        }
+        OppoEngine.renderSdrRows16(
+            rgb16, width, height, neutralDisplay,
+            OppoParams(
+                look = preset.oppoLook!!,
+                lmt = adj.oppoLmt,
+                tone = adj.oppoTone,
+                saturation = adj.oppoSaturation,
+                warmth = adj.oppoWarmth,
+                tint = adj.oppoTint,
+                lux = adj.oppoLux,
+                exposure = adj.exposure,
+                temperature = adj.temperature,
+                strength = strength,
+            ),
+            target,
+        )
+        filter.finish()
+    }
+
     /** Streams the styled image as RGB16 display-space rows. */
     fun renderStyledRows16(
         rgb16: ShortArray,
@@ -373,6 +430,10 @@ object ColorEngine {
         val s = strength.coerceIn(0f, 1f)
         if (preset.id == "none" || s <= 0f) {
             renderNeutralRows16(rgb16, width, height, neutralDisplay, adj, sink)
+            return
+        }
+        if (preset.oppoLook != null) {
+            renderOppoRows16(rgb16, width, height, neutralDisplay, preset, s, adj, sink)
             return
         }
 

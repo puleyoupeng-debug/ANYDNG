@@ -28,6 +28,8 @@ data class DngMetadata(
     val asShotNeutral: FloatArray?,
     val calibrationIlluminant1: Int?,
     val calibrationIlluminant2: Int?,
+    /** 35 mm-equivalent focal length used to scale virtual-lens bokeh. */
+    val focalLength35mm: Float? = null,
 )
 
 /**
@@ -53,6 +55,8 @@ class DngMetadataReader(file: File) : Closeable {
     private val TAG_MODEL = 272
     private val TAG_ORIENTATION = 274
     private val TAG_SUB_IFD = 330
+    private val TAG_EXIF_IFD = 34665
+    private val TAG_FOCAL_LENGTH_35MM = 41989
     private val TAG_COLOR_MATRIX_1 = 50721
     private val TAG_COLOR_MATRIX_2 = 50722
     private val TAG_AS_SHOT_NEUTRAL = 50728
@@ -114,6 +118,7 @@ class DngMetadataReader(file: File) : Closeable {
             asShotNeutral = tags[TAG_AS_SHOT_NEUTRAL]?.readRationalArray3(),
             calibrationIlluminant1 = tags[TAG_CALIB_ILLUM_1]?.readIntAt(0),
             calibrationIlluminant2 = tags[TAG_CALIB_ILLUM_2]?.readIntAt(0),
+            focalLength35mm = tags[TAG_FOCAL_LENGTH_35MM]?.readIntAt(0)?.toFloat(),
         )
     }
 
@@ -140,8 +145,8 @@ class DngMetadataReader(file: File) : Closeable {
             val valueFileOffset = if (byteLen <= 4) entryPos + 8 else valueOrOffset
             if (valueFileOffset < 0 || valueFileOffset + byteLen > buf.capacity()) continue
             val entry = TiffEntry(tag, type, valueCount, valueFileOffset)
-            if (tag == TAG_SUB_IFD) {
-                // Tag 330 stores one offset inline, or an array of offsets when COUNT > 1.
+            if (tag == TAG_SUB_IFD || tag == TAG_EXIF_IFD) {
+                // Child IFD offsets are stored inline for one entry or as an offset array.
                 if (valueCount <= 1) {
                     subIfdOffsets += valueOrOffset
                 } else {
