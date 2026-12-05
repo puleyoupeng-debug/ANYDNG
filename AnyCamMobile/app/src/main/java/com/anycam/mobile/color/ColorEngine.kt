@@ -89,8 +89,7 @@ object ColorEngine {
     // image no longer looks flat/hazy after the uniform auto-exposure lift.
     // Tuned against three Xiaomi 15 Ultra DNGs.
     private const val SHAPE_LUT_SIZE = 4096
-    private const val BLACK_POINT = 0.015f
-    private const val SHAPE_GAMMA = 0.78f
+    private const val BLACK_POINT = 0.030f
     private const val SHOULDER_T = 0.78f
     private const val SHOULDER_M = 0.94f
     private val SHAPE_LUT = FloatArray(SHAPE_LUT_SIZE + 1) { i ->
@@ -105,18 +104,59 @@ object ColorEngine {
                 Math.tanh(1.0).toFloat()
             x = SHOULDER_T + (SHOULDER_M - SHOULDER_T) * k
         }
-        // Balanced shadow/midtone lift: the global auto-exposure is capped by a bright
-        // sky on backlit scenes, which leaves the subject crushed. A gentle display-space
-        // gamma raises shadows/mids far more than the highlights (~+80% at p50, +8% at
-        // p90 on a real backlit DNG) without blowing the sky.
-        x = Math.pow(x.toDouble(), SHAPE_GAMMA.toDouble()).toFloat()
         if (x > 1f) 1f else x
     }
 
-    private fun shape(v: Float): Float {
-        if (v <= 0f) return SHAPE_LUT[0]
-        if (v >= 1f) return SHAPE_LUT[SHAPE_LUT_SIZE]
-        return SHAPE_LUT[(v * SHAPE_LUT_SIZE).toInt()]
+    /**
+     * Scene-adaptive tone lift. Normally-exposed frames have their auto-gain pushed to a
+     * ~0.18 median by the decoder; frames whose gain was instead capped by a bright sky
+     * (backlit / high dynamic range) stay far darker. We lift only the latter, so ordinary
+     * photos keep their original contrast and do not turn grey/hazy.
+     */
+    private fun sceneLift(rgb16: ShortArray, width: Int, height: Int): Float {
+        val total = width * height
+        if (total <= 0) return 0f
+        val step = maxOf(1, total / 4000)
+        val cap = total / step + 1
+        val samples = FloatArray(cap)
+        var n = 0
+        var p = 0
+        while (p < total && n < cap) {
+            val i = p * 3
+            val r = (rgb16[i].toInt() and 0xFFFF) * INV_65535
+            val g = (rgb16[i + 1].toInt() and 0xFFFF) * INV_65535
+            val b = (rgb16[i + 2].toInt() and 0xFFFF) * INV_65535
+            samples[n++] = 0.299f * r + 0.587f * g + 0.114f * b
+            p += step
+        }
+        if (n == 0) return 0f
+        samples.sort(0, n)
+        val med = samples[n / 2]
+        return ((0.10f - med) / 0.08f).coerceIn(0f, 1f)
+    }
+
+    private fun shapeLutFor(lift: Float): FloatArray {
+        if (lift <= 0f) return SHAPE_LUT
+        val black = 0.030f - 0.018f * lift
+        val gamma = 1f - 0.24f * lift
+        return FloatArray(SHAPE_LUT_SIZE + 1) { i ->
+            val v = i.toFloat() / SHAPE_LUT_SIZE
+            var x = (v - black) / (1f - black)
+            if (x < 0f) x = 0f
+            if (x > SHOULDER_T) {
+                val k = Math.tanh(((x - SHOULDER_T) / (1f - SHOULDER_T)).toDouble()).toFloat() /
+                    Math.tanh(1.0).toFloat()
+                x = SHOULDER_T + (SHOULDER_M - SHOULDER_T) * k
+            }
+            x = Math.pow(x.toDouble(), gamma.toDouble()).toFloat()
+            if (x > 1f) 1f else x
+        }
+    }
+
+    private fun shapeIn(lut: FloatArray, v: Float): Float {
+        if (v <= 0f) return lut[0]
+        if (v >= 1f) return lut[SHAPE_LUT_SIZE]
+        return lut[(v * SHAPE_LUT_SIZE).toInt()]
     }
 
     /**
@@ -315,6 +355,8 @@ object ColorEngine {
         val sh = adj.shadows
         val hi = adj.highlights
 
+        val shapeLut = shapeLutFor(sceneLift(rgb16, width, height))
+
         val row = ShortArray(width * 3)
         var i = 0
         for (y in 0 until height) {
@@ -338,9 +380,9 @@ object ColorEngine {
                     lr *= inv; lg *= inv; lb *= inv
                 }
 
-                val nr = shape(tone(enc(lr), sh, hi))
-                val ng = shape(tone(enc(lg), sh, hi))
-                val nb = shape(tone(enc(lb), sh, hi))
+                val nr = shapeIn(shapeLut, tone(enc(lr), sh, hi))
+                val ng = shapeIn(shapeLut, tone(enc(lg), sh, hi))
+                val nb = shapeIn(shapeLut, tone(enc(lb), sh, hi))
 
                 val vf = vig?.factor(x, y) ?: 1f
                 row[j] = v16(nr * vf)
@@ -479,6 +521,8 @@ object ColorEngine {
         val sh = adj.shadows
         val hi = adj.highlights
 
+        val shapeLut = shapeLutFor(sceneLift(rgb16, width, height))
+
         val row = ShortArray(width * 3)
         var i = 0
         for (y in 0 until height) {
@@ -501,9 +545,9 @@ object ColorEngine {
                 }
 
                 // Adjusted neutral in display space.
-                val nr = shape(tone(enc(lr), sh, hi))
-                val ng = shape(tone(enc(lg), sh, hi))
-                val nb = shape(tone(enc(lb), sh, hi))
+                val nr = shapeIn(shapeLut, tone(enc(lr), sh, hi))
+                val ng = shapeIn(shapeLut, tone(enc(lg), sh, hi))
+                val nb = shapeIn(shapeLut, tone(enc(lb), sh, hi))
 
                 // Display-space artistic transform
                 var sr = k0 * nr + k1 * ng + k2 * nb + offset
