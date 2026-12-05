@@ -99,6 +99,8 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var neutralDisplayMatrix: FloatArray? = null
     /** Short description of which colour calibration produced the neutral matrix. */
     @Volatile private var colorSourceLabel: String = ""
+    /** Temporary on-screen diagnostics for the OPPO yellow-cast investigation. */
+    @Volatile private var diagLabel: String = ""
 
     // Render outputs
     @Volatile private var neutralBitmap: Bitmap? = null
@@ -963,6 +965,7 @@ class MainActivity : AppCompatActivity() {
                     dngMatrix != null -> "DNG 内置矩阵"
                     else -> "默认矩阵"
                 }
+                diagLabel = computeDiag(raw, neutralDisplay, sceneCct)
 
                 // 5. Render neutral + styled bitmaps.
                 withContext(Dispatchers.Main) {
@@ -1035,6 +1038,7 @@ class MainActivity : AppCompatActivity() {
                         currentMetadata = null
                         neutralDisplayMatrix = null
                         colorSourceLabel = ""
+                        diagLabel = ""
                         invalidateBokehCache()
                         thumbJob?.cancel()
                         thumbCache.clear()
@@ -1744,6 +1748,46 @@ class MainActivity : AppCompatActivity() {
         binding.saveButton.isEnabled = !loading && currentRaw != null
     }
 
+    /**
+     * Temporary diagnostics: mean of the brightest 1% pixels in camera RGB and after the
+     * source matrix. If the camera white is neutral but the matrix white is not, the cast
+     * comes from the matrix; if both are neutral, it comes from the OPPO stage itself.
+     */
+    private fun computeDiag(raw: RawImage, m: FloatArray?, cct: Float): String {
+        val total = raw.width * raw.height
+        val step = (total / 20000).coerceAtLeast(1)
+        val lumas = ArrayList<Float>(total / step + 1)
+        val colors = ArrayList<FloatArray>(total / step + 1)
+        var i = 0
+        while (i < total) {
+            val at = i * 3
+            val r = (raw.linearRgb[at].toInt() and 0xFFFF) / 65535f
+            val g = (raw.linearRgb[at + 1].toInt() and 0xFFFF) / 65535f
+            val b = (raw.linearRgb[at + 2].toInt() and 0xFFFF) / 65535f
+            lumas.add(0.299f * r + 0.587f * g + 0.114f * b)
+            colors.add(floatArrayOf(r, g, b))
+            i += step
+        }
+        val order = lumas.indices.sortedByDescending { lumas[it] }
+        val topN = (order.size / 100).coerceAtLeast(1)
+        var cr = 0f
+        var cg = 0f
+        var cb = 0f
+        for (k in 0 until topN) {
+            val p = colors[order[k]]
+            cr += p[0]; cg += p[1]; cb += p[2]
+        }
+        cr /= topN; cg /= topN; cb /= topN
+        val nr = m?.let { it[0] * cr + it[1] * cg + it[2] * cb } ?: cr
+        val ng = m?.let { it[3] * cr + it[4] * cg + it[5] * cb } ?: cg
+        val nb = m?.let { it[6] * cr + it[7] * cg + it[8] * cb } ?: cb
+        val rows = m?.let {
+            "%.2f/%.2f/%.2f".format(it[0] + it[1] + it[2], it[3] + it[4] + it[5], it[6] + it[7] + it[8])
+        } ?: "I"
+        return "CCT=${cct.roundToInt()}K 行和=$rows\n白点 cam=%.2f/%.2f/%.2f srgb=%.2f/%.2f/%.2f"
+            .format(cr, cg, cb, nr, ng, nb)
+    }
+
     private fun updatePhotoInfo() {
         val meta = currentMetadata
         val raw = currentRaw
@@ -1753,7 +1797,7 @@ class MainActivity : AppCompatActivity() {
                 val make = meta?.make ?: raw.make
                 val model = meta?.model ?: raw.model
                 val cam = listOfNotNull(make, model).joinToString(" ").ifBlank { "RAW" }
-                "$cam · ${raw.width}×${raw.height}\n色彩: $colorSourceLabel"
+                "$cam · ${raw.width}×${raw.height}\n色彩: $colorSourceLabel\n$diagLabel"
             }
         }
     }
