@@ -33,6 +33,12 @@ data class Adjustments(
     val oppoWarmth: Float = 0f,
     val oppoTint: Float = 0f,
     val oppoLux: Float = 200f,
+    // ---- AnyCam Studio ISP parameters (0 = disabled; default 0 until calibrated) ----
+    val studioLscAmount: Float = 0f,
+    val studioRawDenoise: Float = 0f,
+    val studioK1Distortion: Float = 0f,
+    val studioLocalHdr: Float = 0f,
+    val studioAntiMoire: Float = 0f,
 )
 
 /** Receives one row of interleaved RGB16 (display space) at a time. */
@@ -101,6 +107,17 @@ object ColorEngine {
         if (x > 1f) 1f else x
     }
 
+    // Local HDR tone-mapping: compresses highlights more aggressively
+    // where the neighbourhood is also bright. Operates on gamma-encoded luma.
+    // strength 0 = off, 1 = full. Default 0.6 blend.
+    private fun localHdr(v: Float, strength: Float): Float {
+        if (strength <= 0f || v <= 0.55f) return v
+        val t = ((v - 0.55f) / 0.45f).coerceIn(0f, 1f)
+        val k = Math.tanh((t * 1.5).toDouble()).toFloat() / Math.tanh(1.5).toFloat()
+        val compressed = 0.55f + (0.93f - strength * 0.25f) * k
+        return v * (1f - strength * 0.6f) + compressed * (strength * 0.6f)
+    }
+
     private fun shape(v: Float): Float {
         if (v <= 0f) return SHAPE_LUT[0]
         if (v >= 1f) return SHAPE_LUT[SHAPE_LUT_SIZE]
@@ -157,6 +174,7 @@ object ColorEngine {
         private val width: Int,
         private val denoise: Float,
         private val sharpen: Float,
+        private val studioAntiMoire: Float,
         private val down: RowSink,
     ) : RowSink {
 
@@ -239,6 +257,24 @@ object ColorEngine {
                     cb *= (1f - kill)
                     cr *= (1f - kill)
                 }
+                // Anti-moiré: desaturate high-freq chroma when luma window shows
+                // periodic ripple — breaks coloured aliasing from Bayer grid.
+                if (studioAntiMoire > 0f) {
+                    val moireDelta = yl.max() - yl.min()
+                    // Lower thresholds so halfSize preview (low-freq average) can still trigger.
+                    if (moireDelta > 0.15f) {
+                        val midFreqRipple = Math.abs(
+                            (pr[0] + pr[2] - 2f * pr[4]) + (pr[6] + pr[8] - 2f * pr[4])
+                        ) / 4f + Math.abs(
+                            (pb[0] + pb[2] - 2f * pb[4]) + (pb[6] + pb[8] - 2f * pb[4])
+                        ) / 4f
+                        if (midFreqRipple > 0.05f) {
+                            val desat = ((midFreqRipple - 0.05f) * 5f * studioAntiMoire).coerceIn(0f, 1f)
+                            cb *= (1f - desat)
+                            cr *= (1f - desat)
+                        }
+                    }
+                }
                 // Baseline chroma boost, applied AFTER denoise/defringe so it cannot
                 // re-amplify the colour noise those stages just removed.
                 cb *= BASE_SATURATION
@@ -274,6 +310,7 @@ object ColorEngine {
             width,
             adj.denoise.coerceIn(0f, 1f),
             (BASE_SHARPEN + adj.sharpen.coerceIn(0f, 1f) * 0.7f).coerceIn(0f, 1f),
+            adj.studioAntiMoire.coerceIn(0f, 1f),
             sink,
         )
 
@@ -326,9 +363,9 @@ object ColorEngine {
                     lr *= inv; lg *= inv; lb *= inv
                 }
 
-                val nr = shape(tone(enc(lr), sh, hi))
-                val ng = shape(tone(enc(lg), sh, hi))
-                val nb = shape(tone(enc(lb), sh, hi))
+                val nr = localHdr(shape(tone(enc(lr), sh, hi)), adj.studioLocalHdr)
+                val ng = localHdr(shape(tone(enc(lg), sh, hi)), adj.studioLocalHdr)
+                val nb = localHdr(shape(tone(enc(lb), sh, hi)), adj.studioLocalHdr)
 
                 val vf = vig?.factor(x, y) ?: 1f
                 row[j] = v16(nr * vf)
@@ -489,9 +526,9 @@ object ColorEngine {
                 }
 
                 // Adjusted neutral in display space.
-                val nr = shape(tone(enc(lr), sh, hi))
-                val ng = shape(tone(enc(lg), sh, hi))
-                val nb = shape(tone(enc(lb), sh, hi))
+                val nr = localHdr(shape(tone(enc(lr), sh, hi)), adj.studioLocalHdr)
+                val ng = localHdr(shape(tone(enc(lg), sh, hi)), adj.studioLocalHdr)
+                val nb = localHdr(shape(tone(enc(lb), sh, hi)), adj.studioLocalHdr)
 
                 // Display-space artistic transform
                 var sr = k0 * nr + k1 * ng + k2 * nb + offset

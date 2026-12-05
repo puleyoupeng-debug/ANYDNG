@@ -34,13 +34,24 @@ class RawDecoder(private val context: Context) : Closeable {
      * Returns the cached file. Caller should delete it when done.
      */
     fun importSaf(uri: Uri): File {
-        val outFile = File(workDir, "input_${System.currentTimeMillis()}.dng")
+        val rawExts = setOf("dng","cr2","cr3","nef","arw","raf","orf","rw2","pef","srw","x3f","raw","rwl","iiq")
+        val mime = context.contentResolver.getType(uri).orEmpty()
+        val guessed = when {
+            rawExts.any { mime.contains(it) } -> "dng"
+            mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+            mime.contains("png") -> "png"
+            mime.contains("webp") -> "webp"
+            mime.contains("heic") || mime.contains("heif") -> "heic"
+            mime.contains("bmp") -> "bmp"
+            else -> "dng"
+        }
+        val outFile = File(workDir, "input_${System.currentTimeMillis()}.$guessed")
         context.contentResolver.openInputStream(uri)?.use { input ->
             FileOutputStream(outFile).use { output ->
                 input.copyTo(output, bufferSize = 256 * 1024)
             }
         } ?: throw IllegalStateException("Cannot open URI: $uri")
-        Log.i(TAG, "Imported SAF URI to ${outFile.absolutePath} (${outFile.length()} bytes)")
+        Log.i(TAG, "Imported SAF URI ($mime) to ${outFile.absolutePath} (${outFile.length()} bytes)")
         return outFile
     }
 
@@ -53,9 +64,20 @@ class RawDecoder(private val context: Context) : Closeable {
      * @param quality   0=Bilinear(fastest),1=AHD(default DCRAWBEST),4=DCB(best,slow)
      * @return RawImage with linear RGB16 data, or throws on failure
      */
-    fun decode(file: File, halfSize: Boolean = true, maxDim: Int = 2048, quality: Int = 4): RawImage {
+    fun decode(
+        file: File,
+        halfSize: Boolean = true,
+        maxDim: Int = 2048,
+        quality: Int = 4,
+        lscAmount: Float = 0f,
+        rawDenoise: Float = 0f,
+        k1Distortion: Float = 0f,
+    ): RawImage {
         if (!file.exists()) throw IllegalArgumentException("File not found: ${file.absolutePath}")
-        val result = nativeDecode(file.absolutePath, workDir.absolutePath, halfSize, maxDim, quality)
+        val result = nativeDecode(
+            file.absolutePath, workDir.absolutePath,
+            halfSize, maxDim, quality, lscAmount, rawDenoise, k1Distortion,
+        )
         if (result == null) {
             throw RuntimeException("dcraw failed to decode ${file.name}")
         }
@@ -75,5 +97,8 @@ class RawDecoder(private val context: Context) : Closeable {
         halfSize: Boolean,
         maxDim: Int,
         quality: Int,
+        lscAmount: Float,
+        rawDenoise: Float,
+        k1Distortion: Float,
     ): RawImage?
 }

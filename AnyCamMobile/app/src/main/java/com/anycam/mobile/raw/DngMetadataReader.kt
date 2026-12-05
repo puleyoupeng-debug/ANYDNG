@@ -28,8 +28,16 @@ data class DngMetadata(
     val asShotNeutral: FloatArray?,
     val calibrationIlluminant1: Int?,
     val calibrationIlluminant2: Int?,
-    /** 35 mm-equivalent focal length used to scale virtual-lens bokeh. */
+    // EXIF-like tags — default null so older construction sites still compile
+    val lensMake: String? = null,
+    val lensModel: String? = null,
+    val focalLength: Float? = null,
     val focalLength35mm: Float? = null,
+    val exposureTime: Float? = null,
+    val fNumber: Float? = null,
+    val iso: Int? = null,
+    val gpsLat: Double? = null,
+    val gpsLon: Double? = null,
 )
 
 /**
@@ -56,12 +64,18 @@ class DngMetadataReader(file: File) : Closeable {
     private val TAG_ORIENTATION = 274
     private val TAG_SUB_IFD = 330
     private val TAG_EXIF_IFD = 34665
-    private val TAG_FOCAL_LENGTH_35MM = 41989
     private val TAG_COLOR_MATRIX_1 = 50721
     private val TAG_COLOR_MATRIX_2 = 50722
     private val TAG_AS_SHOT_NEUTRAL = 50728
     private val TAG_CALIB_ILLUM_1 = 50778
     private val TAG_CALIB_ILLUM_2 = 50779
+    private val TAG_LENS_MAKE = 42035
+    private val TAG_LENS_MODEL = 42036
+    private val TAG_FOCAL_LENGTH = 37386
+    private val TAG_FOCAL_LENGTH_35MM = 41989
+    private val TAG_EXPOSURE_TIME = 33434
+    private val TAG_F_NUMBER = 33437
+    private val TAG_ISO_SPEED = 34855
     private val TAG_FORWARD_MATRIX_1 = 50964
     private val TAG_FORWARD_MATRIX_2 = 50965
 
@@ -118,7 +132,13 @@ class DngMetadataReader(file: File) : Closeable {
             asShotNeutral = tags[TAG_AS_SHOT_NEUTRAL]?.readRationalArray3(),
             calibrationIlluminant1 = tags[TAG_CALIB_ILLUM_1]?.readIntAt(0),
             calibrationIlluminant2 = tags[TAG_CALIB_ILLUM_2]?.readIntAt(0),
+            lensMake = tags[TAG_LENS_MAKE]?.readAscii(),
+            lensModel = tags[TAG_LENS_MODEL]?.readAscii(),
+            focalLength = tags[TAG_FOCAL_LENGTH]?.readRational()?.toFloat(),
             focalLength35mm = tags[TAG_FOCAL_LENGTH_35MM]?.readIntAt(0)?.toFloat(),
+            exposureTime = tags[TAG_EXPOSURE_TIME]?.readRational()?.toFloat(),
+            fNumber = tags[TAG_F_NUMBER]?.readRational()?.toFloat(),
+            iso = tags[TAG_ISO_SPEED]?.readIntAt(0),
         )
     }
 
@@ -189,6 +209,17 @@ class DngMetadataReader(file: File) : Closeable {
         val valueOffset: Int,
     ) {
         /** Reads the value as a single integer (works for SHORT/LONG, returns first entry). */
+        /** Read a single RATIONAL (type 5) as Float (num/den). Returns null on any error. */
+        fun readRational(): Float? {
+            if (type != 5 || count < 1) return null
+            val off = valueOffset
+            buf.position(off)
+            val num = buf.getInt().toLong() and 0xFFFFFFFFL
+            val den = buf.getInt().toLong() and 0xFFFFFFFFL
+            if (den == 0L) return null
+            return (num.toDouble() / den.toDouble()).toFloat()
+        }
+
         fun readIntAt(index: Int): Int {
             return when (type) {
                 3 -> {  // SHORT

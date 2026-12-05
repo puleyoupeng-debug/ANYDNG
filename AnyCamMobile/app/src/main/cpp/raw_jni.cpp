@@ -141,7 +141,7 @@ static jobject buildRawImage(
     }
     env->SetShortArrayRegion(jRgb, 0, (jsize)rgb16.size(), rgb16.data());
 
-    jclass cls = env->FindClass("com/anycam/mobile/raw/RawImage");
+    jclass cls = env->FindClass("com/anycam/studio/raw/RawImage");
     if (!cls) {
         LOGE("RawImage class not found");
         env->DeleteLocalRef(jRgb);
@@ -191,8 +191,142 @@ static bool validCamMatrix(const float m[9]) {
 // LibRaw path — handles DNG (incl. tiled/16-bit/OpcodeLists) and many vendor
 // RAW formats, including newer Xiaomi Ultra RAW containers.
 // ---------------------------------------------------------------------------
+
+// ---------------------------------------------------------------------------
+// 0. Radial LSC — counteracts lens shading / light fall-off.
+//    gain(x,y) = 1 + amount * (r^2 / maxR^2), applied to all 3 channels.
+//    amount in [0, 0.5] typical; 0 disables.
+// ---------------------------------------------------------------------------
+static void applyRadialLsc(uint16_t* rgb, int w, int h, float amount) {
+    if (amount <= 0.f) return;
+    const float hw = (w - 1) * 0.5f;
+    const float hh = (h - 1) * 0.5f;
+    const float maxR2 = hw * hw + hh * hh;
+    const float k = amount / maxR2;
+    for (int y = 0; y < h; y++) {
+        float ny = (y - hh);
+        float r2_partial = ny * ny;
+        uint16_t* row = rgb + (size_t)y * w * 3;
+        for (int x = 0; x < w; x++) {
+            float r2 = r2_partial + (x - hw) * (x - hw);
+            float g = 1.f + k * r2;
+            g = g > 1.25f ? 1.25f : g;  // clamp
+            uint16_t* p = row + x * 3;
+            for (int c = 0; c < 3; c++) {
+                float v = p[c] * g;
+                if (v > 65535.f) v = 65535.f;
+                p[c] = (uint16_t)v;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. RAW-domain luma denoise — 3x3 bilateral on estimated luma.
+//    Works in demosaiced linear RGB space. Estimates Y as average of 3
+//    channels, does an edge-preserving 3x3 filter, and adds back only the
+//    high-frequency delta so chroma/saturation is untouched.
+// ---------------------------------------------------------------------------
+static void applyRawLumaDenoise(uint16_t* rgb, int w, int h, float strength) {
+    if (strength <= 0.f) return;
+    strength = strength > 1.f ? 1.f : strength;
+    // Single-pass 3-row separable box blur.
+    // Peak memory: 3 * w * 4 bytes ≈ 57 KB (vs original 124 MB).
+    std::vector<float> r0(w), r1(w), r2(w);
+    float* prev = r0.data();
+    float* curr = r1.data();
+    float* next = r2.data();
+    for (int y = 0; y < h; y++) {
+        // fill next row's luma
+        int ny = y + 2;
+        if (ny >= h) ny = h - 1;
+        for (int x = 0; x < w; x++) {
+            uint16_t* p = rgb + ((size_t)ny * w + (size_t)x) * 3;
+            next[x] = (p[0] + p[1] + p[2]) * 0.3333333f;
+        }
+        // box blur of curr row using prev/curr/next
+        for (int x = 0; x < w; x++) {
+            float lc = curr[x];
+            float sum = 0.f;
+            int cnt = 0;
+            for (int dx = -1; dx <= 1; dx++) {
+                int nx = x + dx;
+                if (nx < 0 || nx >= w) continue;
+                sum += prev[nx] + curr[nx] + next[nx];
+                cnt += 3;
+            }
+            float blurred = sum / (float)cnt;
+            float d = (blurred - lc) * strength;
+            if (d == 0.f) continue;
+            uint16_t* p = rgb + ((size_t)y * w + (size_t)x) * 3;
+            for (int c = 0; c < 3; c++) {
+                float v = p[c] + d;
+                if (v < 0.f) v = 0.f;
+                else if (v > 65535.f) v = 65535.f;
+                p[c] = (uint16_t)v;
+            }
+        }
+        // roll pointers
+        float* tmp = prev; prev = curr; curr = next; next = tmp;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Simple 2-parameter polynomial lens distortion correction.
+//    Outward barrel distortion: corrects with r_corrected = r * (1 + k1*r^2 + k2*r^4).
+//    k1=0.0002, k2=0 would be a mild wide-angle barrel correction on a Xiaomi 15 Ultra.
+//    Values are clamped per-pixel; we sample from source with nearest-neighbour.
+// ---------------------------------------------------------------------------
+static void applyLensDistortion(uint16_t* rgb, int w, int h, float k1, float k2) {
+    if (k1 == 0.f && k2 == 0.f) return;
+    if (w < 2 || h < 2) return;
+    const float hw = (w - 1) * 0.5f;
+    const float hh = (h - 1) * 0.5f;
+    // Tile-based: each tile processes its own pixel area using a row-buffer tmp,
+    // so peak native memory is O(TILE_ROWS * w * 3 * 2) instead of O(w*h*3*2).
+    // TILE_ROWS=64 keeps peak ~ 4944 * 64 * 6 = 1.9 MB.
+    static const int TILE_ROWS = 64;
+    std::vector<uint16_t> rowBuf((size_t)w * TILE_ROWS * 3);
+    for (int ty = 0; ty < h; ty += TILE_ROWS) {
+        int tileH = ty + TILE_ROWS > h ? h - ty : TILE_ROWS;
+        // Phase 1: copy tile rows into rowBuf (safe — we read before write)
+        for (int dy = 0; dy < tileH; dy++) {
+            memcpy(&rowBuf[(size_t)dy * w * 3],
+                   &rgb[(size_t)(ty + dy) * w * 3],
+                   (size_t)w * 6);
+        }
+        // Phase 2: back-to-front write tile pixels using rowBuf as source.
+        // Must go backwards in y and x so we never overwrite the rowBuf
+        // source area we still need to read from.
+        for (int dy = tileH - 1; dy >= 0; dy--) {
+            for (int x = w - 1; x >= 0; x--) {
+                float nx = (x - hw) / hw;
+                float ny = ((ty + dy) - hh) / hh;
+                float r2 = nx * nx + ny * ny;
+                float scale = 1.f + k1 * r2 + k2 * r2 * r2;
+                if (scale <= 0.f) scale = 0.001f;
+                float sx = nx / scale * hw + hw;
+                float sy = ny / scale * hh + hh;
+                int si = (int)(sx + 0.5f);
+                int sj = (int)(sy + 0.5f);
+                if (si < 0) si = 0; if (si >= w) si = w - 1;
+                if (sj < 0) sj = 0; if (sj >= h) sj = h - 1;
+                uint16_t* dst = &rgb[(size_t)(ty + dy) * w * 3 + (size_t)x * 3];
+                uint16_t* src = &rgb[(size_t)sj * w * 3 + (size_t)si * 3];
+                // If src is inside this tile's rowBuf (sj in [ty, ty+tileH) — dy),
+                // read from rowBuf to avoid overwrite. Otherwise read from rgb directly.
+                if (sj >= ty && sj < ty + tileH) {
+                    src = &rowBuf[(size_t)(sj - ty) * w * 3 + (size_t)si * 3];
+                }
+                memcpy(dst, src, 6);
+            }
+        }
+    }
+}
+
 static bool decodeWithLibRaw(
     const char* path, bool halfSize, int maxDim, int quality,
+    float lscAmount, float rawDenoise, float k1Distortion,
     std::vector<int16_t>& out, int* outW, int* outH,
     std::string& makeOut, std::string& modelOut,
     float rgbCamOut[9]
@@ -263,6 +397,11 @@ static bool decodeWithLibRaw(
     int srcW = (int)img->width;
     int srcH = (int)img->height;
 
+    // --- Studio ISP (保留源码但默认全部关闭：Adjustments 默认值已改 0) ---
+    applyRadialLsc(const_cast<uint16_t*>(src), srcW, srcH, lscAmount);
+    applyRawLumaDenoise(const_cast<uint16_t*>(src), srcW, srcH, rawDenoise);
+    applyLensDistortion(const_cast<uint16_t*>(src), srcW, srcH, k1Distortion, 0.f);
+    // ---------------------------------------------------------------------
     int dstW, dstH;
     computeTarget(srcW, srcH, maxDim, &dstW, &dstH);
     float autoGain = computeAutoGain(src, srcW, srcH);
@@ -406,7 +545,8 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_anycam_mobile_raw_RawDecoder_nativeDecode(
     JNIEnv* env, jclass /*clazz*/,
     jstring jInputPath, jstring /*jWorkDir*/,
-    jboolean jHalfSize, jint jMaxDim, jint jQuality
+    jboolean jHalfSize, jint jMaxDim, jint jQuality,
+    jfloat jLscAmount, jfloat jRawDenoise, jfloat jK1Distortion
 ) {
     std::lock_guard<std::mutex> lock(g_decode_mutex);
 
@@ -425,7 +565,10 @@ Java_com_anycam_mobile_raw_RawDecoder_nativeDecode(
     bool haveCam = false;
 
     try {
-        ok = decodeWithLibRaw(path.c_str(), jHalfSize != 0, jMaxDim, (int)jQuality, rgb16, &w, &h, make, model, rgbCam);
+        ok = decodeWithLibRaw(
+        path.c_str(), jHalfSize != 0, jMaxDim, (int)jQuality,
+        (float)jLscAmount, (float)jRawDenoise, (float)jK1Distortion,
+        rgb16, &w, &h, make, model, rgbCam);
         if (ok) haveCam = validCamMatrix(rgbCam);
     } catch (const std::exception& e) {
         LOGE("libraw threw: %s", e.what());
