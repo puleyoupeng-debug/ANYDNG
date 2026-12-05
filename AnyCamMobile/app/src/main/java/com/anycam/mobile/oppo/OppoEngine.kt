@@ -3,9 +3,9 @@ package com.anycam.mobile.oppo
 import android.content.Context
 import android.graphics.Bitmap
 import com.anycam.mobile.color.ColorEngine
+import com.anycam.mobile.color.RenderPool
 import com.anycam.mobile.color.RowSink
 import java.util.concurrent.Callable
-import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import kotlin.math.exp
 import kotlin.math.floor
@@ -37,13 +37,6 @@ data class OppoUltraHdr(val sdr: Bitmap, val gainMap: Bitmap)
 object OppoEngine {
     private const val ASSET_PATH = "oppo/oppo_master.bin"
     private const val INV_65535 = 1f / 65535f
-
-    /** Shared workers for the per-row OPPO SDR render; daemon threads never block exit. */
-    private val RENDER_POOL by lazy {
-        Executors.newFixedThreadPool(
-            Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
-        ) { r -> Thread(r, "oppo-render").apply { isDaemon = true } }
-    }
 
     @Volatile
     private var master: OppoMaster? = null
@@ -84,7 +77,7 @@ object OppoEngine {
         // Sink calls stay on this thread and in order, so stateful filters downstream
         // (sharpen/vignette/tone) see the same sequential stream as before.
         val workers = if (width.toLong() * height >= 250_000L) {
-            Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+            RenderPool.workers
         } else {
             1
         }
@@ -103,7 +96,7 @@ object OppoEngine {
                 val x0 = width * wi / workers
                 val x1 = width * (wi + 1) / workers
                 val renderer = renderers[wi]
-                futures[wi] = RENDER_POOL.submit(Callable {
+                futures[wi] = RenderPool.exec.submit(Callable {
                     renderer.renderSegment(rgb16, y, x0, x1, width, row)
                 })
             }

@@ -3,9 +3,26 @@ package com.anycam.mobile.color
 import android.graphics.Bitmap
 import com.anycam.mobile.oppo.OppoEngine
 import com.anycam.mobile.oppo.OppoParams
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+
+/**
+ * Shared CPU worker pool for the per-pixel renderers. Preview, neutral and OPPO
+ * renders all run through it, so the app never spawns a pool per render.
+ */
+internal object RenderPool {
+    val workers: Int = Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+    val exec: ExecutorService by lazy {
+        Executors.newFixedThreadPool(workers) { r ->
+            Thread(r, "anycam-render").apply { isDaemon = true }
+        }
+    }
+}
 
 /**
  * Global basic adjustments layered on top of the neutral render.
@@ -37,7 +54,7 @@ data class Adjustments(
      * How much of the OPPO style's own colour (0..1) is kept. 0 restores the source
      * colour (no cast); 1 is the untouched OPPO rendering.
      */
-    val oppoWarmRetention: Float = 0f,
+    val oppoWarmRetention: Float = 0.8f,
     /** Scene CCT (Kelvin) read from the DNG's as-shot WB; not user-editable. */
     val oppoSceneCct: Float = 5500f,
 )
@@ -327,10 +344,11 @@ object ColorEngine {
         val hi = adj.highlights
 
         val row = ShortArray(width * 3)
-        var i = 0
-        for (y in 0 until height) {
-            var j = 0
-            for (x in 0 until width) {
+        fun renderSpan(y: Int, x0: Int, x1: Int) {
+            var i = (y * width + x0) * 3
+            var j = x0 * 3
+            var x = x0
+            while (x < x1) {
                 val r = (rgb16[i].toInt() and 0xFFFF) * INV_65535
                 val g = (rgb16[i + 1].toInt() and 0xFFFF) * INV_65535
                 val b = (rgb16[i + 2].toInt() and 0xFFFF) * INV_65535
@@ -358,8 +376,29 @@ object ColorEngine {
                 row[j + 1] = v16(ng * vf)
                 row[j + 2] = v16(nb * vf)
                 j += 3
+                x++
             }
-            target.onRow(y, row)
+        }
+
+        // Neutral rendering uses the same row-parallel scheme as OPPO; sink order is
+        // preserved so stateful filters downstream behave identically.
+        val workers = if (width.toLong() * height >= 250_000L) RenderPool.workers else 1
+        if (workers == 1) {
+            for (y in 0 until height) {
+                renderSpan(y, 0, width)
+                target.onRow(y, row)
+            }
+        } else {
+            val futures = arrayOfNulls<Future<*>>(workers)
+            for (y in 0 until height) {
+                for (wi in 0 until workers) {
+                    val x0 = width * wi / workers
+                    val x1 = width * (wi + 1) / workers
+                    futures[wi] = RenderPool.exec.submit(Callable { renderSpan(y, x0, x1) })
+                }
+                for (f in futures) f!!.get()
+                target.onRow(y, row)
+            }
         }
         filter.finish()
     }

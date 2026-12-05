@@ -210,6 +210,12 @@ class MainActivity : AppCompatActivity() {
         setupAdvancedControls()
         setupCompare()
         setupButtons()
+
+        // Parse the 5.5 MB OPPO master asset in the background so the first
+        // OPPO style switch does not pay the load cost on the render path.
+        ioScope.launch {
+            runCatching { OppoEngine.load(this@MainActivity) }
+        }
     }
 
     // ---------------- UI setup ----------------
@@ -450,14 +456,14 @@ class MainActivity : AppCompatActivity() {
         addOppoSlider(oppo, "饱和度") { v -> adjustments = adjustments.copy(oppoSaturation = v); scheduleRender() }
         addOppoSlider(oppo, "冷暖") { v -> adjustments = adjustments.copy(oppoWarmth = v); scheduleRender() }
         addOppoSlider(oppo, "青品") { v -> adjustments = adjustments.copy(oppoTint = v); scheduleRender() }
-        val warmRow = advancedSliderRow("暖调", 100, 0, 0, "%") { progress ->
+        val warmRow = advancedSliderRow("暖调", 100, 80, 0, "%") { progress ->
             adjustments = adjustments.copy(oppoWarmRetention = progress / 100f)
             scheduleRender()
         }
         oppo.addView(warmRow.first)
         advancedResetters += {
-            warmRow.third.progress = 0
-            warmRow.second.text = "0%"
+            warmRow.third.progress = 80
+            warmRow.second.text = "80%"
         }
         oppoLmtButton = Button(this).apply {
             setOnClickListener {
