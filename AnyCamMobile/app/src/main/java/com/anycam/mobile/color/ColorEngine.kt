@@ -578,10 +578,11 @@ object ColorEngine {
         val hi = adj.highlights
 
         val row = ShortArray(width * 3)
-        var i = 0
-        for (y in 0 until height) {
-            var j = 0
-            for (x in 0 until width) {
+        fun renderSpan(y: Int, x0: Int, x1: Int) {
+            var i = (y * width + x0) * 3
+            var j = x0 * 3
+            var x = x0
+            while (x < x1) {
                 val r = (rgb16[i].toInt() and 0xFFFF) * INV_65535
                 val g = (rgb16[i + 1].toInt() and 0xFFFF) * INV_65535
                 val b = (rgb16[i + 2].toInt() and 0xFFFF) * INV_65535
@@ -645,8 +646,27 @@ object ColorEngine {
                 row[j + 1] = ((fg * vf).roundToInt().coerceIn(0, 255) * 257).toShort()
                 row[j + 2] = ((fb * vf).roundToInt().coerceIn(0, 255) * 257).toShort()
                 j += 3
+                x++
             }
-            target.onRow(y, row)
+        }
+
+        val workers = if (width.toLong() * height >= 250_000L) RenderPool.workers else 1
+        if (workers == 1) {
+            for (y in 0 until height) {
+                renderSpan(y, 0, width)
+                target.onRow(y, row)
+            }
+        } else {
+            val futures = arrayOfNulls<Future<*>>(workers)
+            for (y in 0 until height) {
+                for (wi in 0 until workers) {
+                    val x0 = width * wi / workers
+                    val x1 = width * (wi + 1) / workers
+                    futures[wi] = RenderPool.exec.submit(Callable { renderSpan(y, x0, x1) })
+                }
+                for (f in futures) f!!.get()
+                target.onRow(y, row)
+            }
         }
         filter.finish()
     }
