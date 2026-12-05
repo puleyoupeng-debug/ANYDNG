@@ -261,37 +261,6 @@ private const val HLG_C = 0.55991073f
 private const val HDR_REF_SCALE = 1000f / 203f
 private const val HDR_SMALL_MAX = 512
 
-// Dual-DCP bridge target half: linear sRGB (D65) -> X9U camera raw, at the two X9U
-// Adobe Standard DCP illuminants (2856 K / 6504 K). Computed from the bundled
-// x9u_wide_adobe_standard.dcp ForwardMatrix (Bradford D65 adapted); mixed linearly
-// by the standard DCP illuminant weight at runtime. The parser/validator lives in
-// com.anycam.mobile.dcp (DcpProfile / DualDcpBridge) and is exercised by dcp tests.
-private val SRGB_TO_X9U_2856 = floatArrayOf(
-    0.7684357235f, -0.12839255f, 0.0662987937f,
-    0.0778550743f, 0.8955145501f, 0.0266848117f,
-    -0.0234182306f, 0.0513912081f, 0.3415056538f,
-)
-private val SRGB_TO_X9U_6504 = floatArrayOf(
-    0.4953386793f, -0.052055247f, -0.022489296f,
-    0.0147851163f, 0.9516901588f, 0.0336798691f,
-    -0.0683018017f, 0.0902183413f, 0.6369531925f,
-)
-private const val X9U_T1 = 2856f
-private const val X9U_T2 = 6504f
-
-private fun srgbToX9uAt(cct: Float): FloatArray {
-    val w = ((1f / cct - 1f / X9U_T1) / (1f / X9U_T2 - 1f / X9U_T1)).coerceIn(0f, 1f)
-    val out = FloatArray(9)
-    for (i in 0 until 9) out[i] = (1f - w) * SRGB_TO_X9U_2856[i] + w * SRGB_TO_X9U_6504[i]
-    return out
-}
-
-private fun mulMat3(m: FloatArray, r: Float, g: Float, b: Float): Triple<Float, Float, Float> = Triple(
-    m[0] * r + m[1] * g + m[2] * b,
-    m[3] * r + m[4] * g + m[5] * b,
-    m[6] * r + m[7] * g + m[8] * b,
-)
-
 private class LookRenderer(
     private val master: OppoMaster,
     neutralDisplay: FloatArray?,
@@ -306,10 +275,9 @@ private class LookRenderer(
     private val code = FloatArray(3)
     private val styled = FloatArray(3)
 
-    // Dual-DCP bridge (upstream oppo.py): the source half is the supplied
-    // camera->linear-sRGB calibration matrix [neutralDisplay] (already WB calibrated);
-    // the target half is linear sRGB -> X9U camera raw, reconstructed from the bundled
-    // X9U Adobe Standard DCP ForwardMatrix and applied below in [frontAt].
+    // Source half only: the supplied camera->linear-sRGB calibration matrix
+    // [neutralDisplay] (already WB calibrated). The asset ccm/LUT are calibrated
+    // for linear-sRGB input, so no further colour-space rotation is applied.
     private val m0: Float
     private val m1: Float
     private val m2: Float
@@ -319,16 +287,6 @@ private class LookRenderer(
     private val m6: Float
     private val m7: Float
     private val m8: Float
-    // X9U Adobe DCP target-half matrix (sRGB linear -> X9U camera raw), CCT-interpolated.
-    private val s9_0: Float
-    private val s9_1: Float
-    private val s9_2: Float
-    private val s9_3: Float
-    private val s9_4: Float
-    private val s9_5: Float
-    private val s9_6: Float
-    private val s9_7: Float
-    private val s9_8: Float
     private val exposure: Float
     private val gainR: Float
     private val gainB: Float
@@ -346,19 +304,11 @@ private class LookRenderer(
         val cct = (5500f / (1f + 0.5f * params.temperature).coerceAtLeast(0.2f))
             .coerceIn(1000f, 12000f)
         ccm = master.interpolateCcm(params.lux, cct)
-        // Target half: linear sRGB (D65) -> X9U camera raw at the scene CCT.
-        val srgbToX9u = srgbToX9uAt(cct)
-        s9_0 = srgbToX9u[0]; s9_1 = srgbToX9u[1]; s9_2 = srgbToX9u[2]
-        s9_3 = srgbToX9u[3]; s9_4 = srgbToX9u[4]; s9_5 = srgbToX9u[5]
-        s9_6 = srgbToX9u[6]; s9_7 = srgbToX9u[7]; s9_8 = srgbToX9u[8]
-        // White-balance: the X9U camera neutral of sRGB white (1,1,1), green-normalised,
-        // gives the base gains that map a neutral into the X9U working point. The
-        // temperature warmth/cool trim is layered on top to preserve the UI control.
-        val (wx, wy, wz) = mulMat3(srgbToX9u, 1f, 1f, 1f)
-        val dcpGainR = if (wx != 0f) wy / wx else 1f
-        val dcpGainB = if (wz != 0f) wy / wz else 1f
-        gainR = (dcpGainR * (1f + params.temperature * 0.22f)).coerceAtLeast(0.05f)
-        gainB = (dcpGainB * (1f - params.temperature * 0.22f)).coerceAtLeast(0.05f)
+        // The asset ccm is calibrated for linear-sRGB input; the camera->sRGB
+        // matrix above already white-balances to the scene. Only the temperature
+        // warmth/cool trim is layered on top to preserve the UI control.
+        gainR = (1f + params.temperature * 0.22f).coerceAtLeast(0.05f)
+        gainB = (1f - params.temperature * 0.22f).coerceAtLeast(0.05f)
     }
 
     fun composeLut(slots: Array<FloatArray>, weights: FloatArray) {
@@ -397,20 +347,14 @@ private class LookRenderer(
         val nr = m0 * r + m1 * g + m2 * b
         val ng = m3 * r + m4 * g + m5 * b
         val nb = m6 * r + m7 * g + m8 * b
-        val sr = nr * exposure
-        val sg = ng * exposure
-        val sb = nb * exposure
-        // Target half (X9U Adobe DCP): linear sRGB -> X9U camera raw.
-        val xr = s9_0 * sr + s9_1 * sg + s9_2 * sb
-        val xg = s9_3 * sr + s9_4 * sg + s9_5 * sb
-        val xb = s9_6 * sr + s9_7 * sg + s9_8 * sb
-        // WB: green-referenced neutral normalisation + temperature trim.
-        val wr = xr * gainR
-        val wg = xg
-        val wb = xb * gainB
-        val lr = ccm[0] * wr + ccm[1] * wg + ccm[2] * wb
-        val lg = ccm[3] * wr + ccm[4] * wg + ccm[5] * wb
-        val lb = ccm[6] * wr + ccm[7] * wg + ccm[8] * wb
+        // Exposure and the temperature trim are applied in linear sRGB before the
+        // asset ccm, which expects linear-sRGB input.
+        val er = nr * exposure * gainR
+        val eg = ng * exposure
+        val eb = nb * exposure * gainB
+        val lr = ccm[0] * er + ccm[1] * eg + ccm[2] * eb
+        val lg = ccm[3] * er + ccm[4] * eg + ccm[5] * eb
+        val lb = ccm[6] * er + ccm[7] * eg + ccm[8] * eb
         encodeMain(lr, lg, lb)
     }
 

@@ -71,13 +71,13 @@
   <div class="card">
     <div class="k">本版更新（v1.3.0）</div>
     <ul>
-      <li><b>双 DCP 色彩适配</b>：接入外部 X9U Adobe 标准 DCP（<code>x9u_wide_adobe_standard.dcp</code>），与内置 DCP 协同，OPPO Master 引擎广色域色彩更准</li>
-      <li><b>OPPO Master 引擎</b>：大师影调渲染，保留 <code>srgbToX9uAt</code> 目标半空间与 <code>p3ToSrgbLinear</code>、<code>layerScale</code> 两处修复</li>
+      <li><b>修复 OPPO 风格严重偏色</b>：OPPO Master 引擎前端不再把线性 sRGB 旋转到 X9U 相机 raw 再喂给 <code>ccm</code>，改回线性 sRGB 直接输入，修复红/蓝等饱和色偏色（红偏橙、蓝偏紫、天空发青），中性色保持不变</li>
+      <li><b>开屏首页免责声明</b>：Mobile 与 Studio 首页增加个人学习用途与版权/效果免责说明</li>
+      <li><b>OPPO Master 引擎</b>：大师影调渲染，保留 <code>p3ToSrgbLinear</code>、<code>layerScale</code> 两处修复</li>
       <li><b>景深虚化</b>：深度信息驱动的背景虚化</li>
       <li><b>Ultra HDR JPEG</b>：导出支持 Ultra HDR 格式</li>
       <li><b>Display P3 / HLG PNG</b>：广色域 HDR PNG 导出</li>
       <li><b>HDR 导出全风格支持</b>：Ultra HDR JPEG 与 Display P3 / HLG PNG 导出现已对所有风格开放，不再限于 OPPO 大师风格（OPPO 风格仍走 OPPO 引擎高质量路径）</li>
-      <li>构建来源：合并提交 <code>0377d4a</code>（Mobile + Studio 同步合入），后续提交合入 HDR 导出通用化</li>
     </ul>
   </div>
 

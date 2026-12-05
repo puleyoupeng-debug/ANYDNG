@@ -64,6 +64,28 @@
             android:textColor="#66FFFFFF"
             android:textSize="12sp"
             android:gravity="center" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="28dp"
+            android:maxWidth="340dp"
+            android:text="@string/disclaimer_1"
+            android:textColor="#66FFFFFF"
+            android:textSize="10sp"
+            android:lineSpacingExtra="3dp"
+            android:gravity="center" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:maxWidth="340dp"
+            android:text="@string/disclaimer_2"
+            android:textColor="#66FFFFFF"
+            android:textSize="10sp"
+            android:lineSpacingExtra="3dp"
+            android:gravity="center" />
     </LinearLayout>
 
     <!-- Top toolbar -->

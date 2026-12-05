@@ -31,4 +31,6 @@
     <string name="sort_name">按名称</string>
     <string name="sort_category">按分类</string>
     <string name="drag_hint">长按可拖拽排序</string>
+    <string name="disclaimer_1">本应用由个人学习制作与，仅供个人学习、交流与非商业使用；请勿有偿转发、捆绑销售或用于任何商业用途。</string>
+    <string name="disclaimer_2">应用内的色彩风格、处理算法与神经网络模型均整理自社区苯宝宝是个醚等大佬公开资料，开发者仅作整合与调用，并非其作者，亦不持有相关权利，权利归原作者所有;对其效果不作任何承诺</string>
 </resources>
