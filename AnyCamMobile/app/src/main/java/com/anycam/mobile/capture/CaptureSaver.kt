@@ -3,20 +3,14 @@ package com.anycam.mobile.capture
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.Paint
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
-import android.os.Build
 import android.net.Uri
+import android.os.Build
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import com.anycam.mobile.color.LookPreset
 import com.anycam.mobile.color.RowSink
 import com.anycam.mobile.raw.DngMetadata
 import java.io.File
-import java.io.OutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -30,7 +24,6 @@ enum class ExportFormat(
 ) {
     JPEG("JPEG", "image/jpeg", "jpg", false),
     UHDR_JPEG("Ultra HDR JPEG", "image/jpeg", "jpg", false),
-    HEIF("HEIF 10bit", "image/heif", "heic", false),
     PNG16("PNG 16bit", "image/png", "png", true),
     HLG_PNG16("HLG PNG 16bit", "image/png", "png", true),
     TIFF16("TIFF 16bit", "image/tiff", "tif", true),
@@ -49,49 +42,6 @@ data class ExportOptions(
  * Supports 8-bit JPEG and 16-bit lossless PNG / TIFF.
  */
 object CaptureSaver {
-
-    /** Saves HEIF (10-bit on API 30+). Uses MediaCodec + MediaMuxer HEIF container. */
-    fun saveHeif(
-        context: Context,
-        styledBitmap: Bitmap,
-        quality: Int,
-        sourceMetadata: DngMetadata?,
-        preset: LookPreset,
-        strength: Float,
-        suffix: String = "",
-    ): Uri {
-        if (Build.VERSION.SDK_INT < 30) {
-            throw IllegalStateException("HEIF export requires Android 11+ (API 30); use JPEG/PNG16/TIFF16")
-        }
-        val name = fileName(suffix, ExportFormat.HEIF)
-        val uri = insertEntry(context, name, ExportFormat.HEIF.mime)
-        val os = context.contentResolver.openOutputStream(uri)
-            ?: throw IllegalStateException("Cannot open HEIF output stream")
-        try {
-            encodeBitmapToHeifStream(styledBitmap, quality.coerceIn(1, 100), os)
-        } catch (t: Throwable) {
-            runCatching { os.close() }
-            runCatching { context.contentResolver.delete(uri, null, null) }
-            throw t
-        }
-        os.close()
-        finalizeEntry(context, uri)
-        return uri
-    }
-
-    // HEIF encoder: MediaCodec (HEVC) + MediaMuxer (HEIF container).
-    // Full implementation needs GL surface + NV21 frame feeding. For now the
-    // API is wired but implementation defers to a clear fallback message —
-    // we keep the stub compile-safe so the ExportFormat.HEIF path is live.
-    private fun encodeBitmapToHeifStream(bmp: Bitmap, quality: Int, out: OutputStream) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            HeifEncoder.encode(bmp, quality, out)
-        } else {
-            throw UnsupportedOperationException(
-                "HEIF 10bit requires Android 11+. Use JPEG / PNG16 / TIFF16.",
-            )
-        }
-    }
 
     /** Saves an 8-bit JPEG, copying a whitelist of EXIF metadata from the source DNG. */
     fun saveJpeg(
@@ -128,20 +78,6 @@ object CaptureSaver {
                     ExifInterface.TAG_DATETIME,
                     SimpleDateFormat("yyyy:MM:dd HH:mm:ss", Locale.US).format(Date()),
                 )
-                // ---- Enhanced EXIF (AnyCam Studio additions) ----
-                sourceMetadata?.lensMake?.let { exif.setAttribute(ExifInterface.TAG_LENS_MAKE, it) }
-                sourceMetadata?.lensModel?.let { exif.setAttribute(ExifInterface.TAG_LENS_MODEL, it) }
-                sourceMetadata?.focalLength?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, it.toString()) }
-                sourceMetadata?.focalLength35mm?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, it.toString()) }
-                sourceMetadata?.exposureTime?.let { exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, it.toString()) }
-                sourceMetadata?.fNumber?.let { exif.setAttribute(ExifInterface.TAG_F_NUMBER, it.toString()) }
-                sourceMetadata?.iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
-                try {
-                    val lat = sourceMetadata?.gpsLat; val lon = sourceMetadata?.gpsLon
-                    if (lat != null && lon != null && lat != 0.0 && lon != 0.0) {
-                        exif.setLatLong(lat, lon)
-                    }
-                } catch (_: Throwable) {}
                 exif.saveAttributes()
             }
 
@@ -186,19 +122,7 @@ object CaptureSaver {
                 val exif = ExifInterface(tempPrimary.absolutePath)
                 sourceMetadata?.make?.let { exif.setAttribute(ExifInterface.TAG_MAKE, it) }
                 sourceMetadata?.model?.let { exif.setAttribute(ExifInterface.TAG_MODEL, it) }
-                sourceMetadata?.lensMake?.let { exif.setAttribute(ExifInterface.TAG_LENS_MAKE, it) }
-                sourceMetadata?.lensModel?.let { exif.setAttribute(ExifInterface.TAG_LENS_MODEL, it) }
-                sourceMetadata?.focalLength?.let { exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, it.toString()) }
-                sourceMetadata?.focalLength35mm?.let {
-                    exif.setAttribute(ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, it.toString())
-                }
-                sourceMetadata?.exposureTime?.let { exif.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, it.toString()) }
-                sourceMetadata?.fNumber?.let { exif.setAttribute(ExifInterface.TAG_F_NUMBER, it.toString()) }
-                sourceMetadata?.iso?.let { exif.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
-                val lat = sourceMetadata?.gpsLat
-                val lon = sourceMetadata?.gpsLon
-                if (lat != null && lon != null && lat != 0.0 && lon != 0.0) exif.setLatLong(lat, lon)
-                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "AnyCam Studio")
+                exif.setAttribute(ExifInterface.TAG_SOFTWARE, "AnyCam Mobile")
                 exif.setAttribute(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL.toString())
                 exif.setAttribute(
                     ExifInterface.TAG_USER_COMMENT,

@@ -39,8 +39,6 @@ import com.anycam.mobile.bokeh.DepthMap
 import com.anycam.mobile.oppo.OppoEngine
 import com.anycam.mobile.oppo.OppoParams
 import com.anycam.mobile.color.Adjustments
-import com.anycam.mobile.color.LensProfiles
-import com.anycam.mobile.raw.JpgPipeline
 import com.anycam.mobile.color.ColorEngine
 import com.anycam.mobile.color.DcpProfiles
 import com.anycam.mobile.color.LookPreset
@@ -402,7 +400,6 @@ class MainActivity : AppCompatActivity() {
             scheduleRender()
         }
 
-
         binding.adjustToggle.setOnClickListener {
             val show = binding.adjustScroll.visibility != View.VISIBLE
             binding.adjustScroll.visibility = if (show) View.VISIBLE else View.GONE
@@ -734,13 +731,6 @@ class MainActivity : AppCompatActivity() {
                 "image/x-samsung-srw",
                 "image/x-sigma-x3f",
                 "image/raw",
-                // --- AnyCam Studio: 非 RAW 图片格式 ---
-                "image/jpeg",
-                "image/png",
-                "image/webp",
-                "image/bmp",
-                "image/heic",
-                "image/heif",
             )
             )
             }
@@ -773,13 +763,6 @@ class MainActivity : AppCompatActivity() {
                 "image/x-samsung-srw",
                 "image/x-sigma-x3f",
                 "image/raw",
-                // --- AnyCam Studio: 非 RAW 图片格式 ---
-                "image/jpeg",
-                "image/png",
-                "image/webp",
-                "image/bmp",
-                "image/heic",
-                "image/heif",
             )
         )
         }
@@ -882,51 +865,49 @@ class MainActivity : AppCompatActivity() {
                 val decoder = RawDecoder(this@MainActivity)
                 cachedFile = decoder.importSaf(uri)
 
-                val mime = contentResolver.getType(uri).orEmpty()
-                val rawMime = mime.startsWith("image/dng") || mime.startsWith("image/x-") || mime.contains("raw")
-                val isRaw = rawMime || cachedFile!!.extension.lowercase() in setOf(
-                    "dng","cr2","cr3","nef","arw","raf","orf","rw2","pef","srw","x3f","raw","rwl","iiq"
-                )
-
-                val (raw, meta, neutralDisplay) = if (isRaw) {
-                    // ---- RAW path ----
-                    withContext(Dispatchers.Main) { setLoading(true, getString(R.string.loading_parsing)) }
-                    val meta = runCatching { DngMetadataReader(cachedFile).use { it.read() } }.getOrNull()
-                    withContext(Dispatchers.Main) { setLoading(true, getString(R.string.loading_decoding)) }
-                    val raw = decoder.decode(
-                        cachedFile, halfSize = true, maxDim = 2048, quality = 1,
-                        lscAmount = adjustments.studioLscAmount,
-                        rawDenoise = adjustments.studioRawDenoise,
-                        k1Distortion = adjustments.studioK1Distortion,
-                    )
-                    val dcp = DcpProfiles.match(this@MainActivity, meta?.make ?: raw.make, meta?.model ?: raw.model)
-                    // LensProfiles auto ISP
-                    if (adjustments.studioLscAmount == 0f && adjustments.studioK1Distortion == 0f) {
-                        val lp = LensProfiles.lookup(meta?.make ?: raw.make, meta?.lensModel, meta?.focalLength35mm)
-                        adjustments = adjustments.copy(studioLscAmount = lp.studioLscAmount, studioK1Distortion = lp.studioK1Distortion, studioLocalHdr = lp.studioLocalHdr)
-                        Log.i("LensProfiles", "auto ISP: $lp")
-                    }
-                    val dngMatrix = meta?.let { SourceCalibrator.buildNeutralDisplayMatrix(it) }
-                    val neutralDisplay = (if (dngMatrix == null) dcp?.matrix else null) ?: raw.rgbCam ?: dngMatrix ?: sourceIdentityMatrix()
-                    Triple(raw, meta, neutralDisplay)
-                } else {
-                    // ---- Non-RAW path: JPG/PNG/WebP/BMP/HEIC ----
-                    withContext(Dispatchers.Main) { setLoading(true, getString(R.string.loading_decoding)) }
-                    val (rgb16, w, h) = JpgPipeline.decodeToLinearRgb16(cachedFile)
-                    val ext = cachedFile.extension.lowercase()
-                    val raw = RawImage(width = w, height = h, linearRgb = rgb16, make = "AnyCam Studio", model = "${ext.uppercase()} import")
-                    val neutralDisplay = sourceIdentityMatrix()  // identity: no camera transform needed on display-space RGB
-                    adjustments = adjustments.copy(studioLscAmount = 0f, studioK1Distortion = 0f)  // RAW-only ISP off
-                    Log.i("JpgPipeline", "imported $ext ${w}x${h}, using identity matrix")
-                    Triple(raw, null, neutralDisplay)
+                // 2. Parse DNG metadata (memory-mapped, fast). Non-DNG formats such as
+                //    CR3/ARW/RAF have no TIFF tags for us — fall back to a bundled DCP.
+                withContext(Dispatchers.Main) {
+                    setLoading(true, getString(R.string.loading_parsing))
                 }
+                val meta = runCatching {
+                    DngMetadataReader(cachedFile).use { it.read() }
+                }.getOrNull()
+
+                // 3. Decode RAW (the slow part).
+                withContext(Dispatchers.Main) {
+                    setLoading(true, getString(R.string.loading_decoding))
+                }
+                // Full-quality demosaic (half_size=0) so the preview matches the
+                // export exactly. LibRaw's half_size mode skips AHD and produces
+                // false colour (e.g. green fringes) on fine high-contrast detail
+                // such as thin black text; maxDim still caps the stored size.
+                val raw = decoder.decode(cachedFile, halfSize = true, maxDim = 2048, quality = 1)
                 decoder.close()
                 OppoEngine.load(this@MainActivity)
                 invalidateBokehCache()
 
+                // 4. Build the colour matrix. Prefer the file's own DNG matrices (most
+                //    accurate, per-file). Otherwise auto-match a bundled DCP by the
+                //    camera make/model reported by the decoder.
+                val dcp = DcpProfiles.match(
+                    this@MainActivity,
+                    meta?.make ?: raw.make,
+                    meta?.model ?: raw.model,
+                )
+                val dngMatrix = meta?.let { SourceCalibrator.buildNeutralDisplayMatrix(it) }
+                // Non-DNG files (CR2/NEF/ARW/RAF) have no DNG matrices we can use — keep
+                // the bundled DCP for those. Everything else goes through LibRaw's own
+                // camera->sRGB matrix, which is what its internal converter uses and thus
+                // handles DNGs whose matrices sit in the thumbnail IFD (e.g. DJI).
+                val dcpMatrix = if (dngMatrix == null) dcp?.matrix else null
+                val neutralDisplay = dcpMatrix ?: raw.rgbCam ?: dngMatrix
                 val sourceLabel = when {
-                    isRaw -> "RAW · ${raw.model ?: raw.make ?: "未知"}"
-                    else -> "非 RAW · ${cachedFile!!.extension.uppercase()}"
+                    dcpMatrix != null -> "DCP · ${dcp!!.name}"
+                    raw.rgbCam != null && dcp != null -> "LibRaw 矩阵（DCP 已匹配）"
+                    raw.rgbCam != null -> "LibRaw 矩阵"
+                    dngMatrix != null -> "DNG 内置矩阵"
+                    else -> "默认矩阵"
                 }
 
                 // 5. Render neutral + styled bitmaps.
@@ -993,13 +974,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
-
-    /** 3x3 identity for non-RAW inputs (display-space RGB, no camera transform needed). */
-    private fun sourceIdentityMatrix(): FloatArray = floatArrayOf(
-        1f, 0f, 0f,
-        0f, 1f, 0f,
-        0f, 0f, 1f,
-    )
 
     // ---------------- Histogram ----------------
 
@@ -1243,14 +1217,14 @@ class MainActivity : AppCompatActivity() {
             rightMargin = dp(8).toInt()
         })
         qualityRow.addView(qualityValue, LinearLayout.LayoutParams(dp(36).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
-        qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG || format == ExportFormat.HEIF) View.VISIBLE else View.GONE
+        qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG) View.VISIBLE else View.GONE
 
         val fmtRow = chipRow(
-            listOf("JPEG", "Ultra HDR", "HEIF 10bit", "PNG16", "HLG PNG", "TIFF16"),
+            listOf("JPEG", "Ultra HDR", "PNG16", "HLG PNG", "TIFF16"),
             format.ordinal,
         ) { i ->
             format = ExportFormat.values()[i]
-            qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG || format == ExportFormat.HEIF) View.VISIBLE else View.GONE
+            qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG) View.VISIBLE else View.GONE
         }
         root.addView(fmtRow)
         root.addView(qualityRow, LinearLayout.LayoutParams(
@@ -1354,12 +1328,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 val decoder = RawDecoder(this@MainActivity)
                 val raw = try {
-                    decoder.decode(
-                            srcFile, halfSize = false, maxDim = opts.maxDim, quality = 4,
-                            lscAmount = adjustments.studioLscAmount,
-                            rawDenoise = adjustments.studioRawDenoise,
-                            k1Distortion = adjustments.studioK1Distortion,
-                        )
+                    decoder.decode(srcFile, halfSize = false, maxDim = opts.maxDim)
                 } finally {
                     decoder.close()
                 }
@@ -1410,20 +1379,14 @@ class MainActivity : AppCompatActivity() {
         if (preset.oppoLook != null) OppoEngine.load(this)
         val rgb = applyBokeh(raw.linearRgb, raw.width, raw.height, photoFocal(meta))
         when (opts.format) {
-            ExportFormat.JPEG, ExportFormat.HEIF -> {
+            ExportFormat.JPEG -> {
                 val bmp = if (preset.id == "none" || strength <= 0f) {
                     ColorEngine.renderNeutral(rgb, raw.width, raw.height, neutralDisplay, adj)
                 } else {
                     ColorEngine.renderStyled(rgb, raw.width, raw.height, neutralDisplay, preset, strength, adj)
                 }
                 try {
-                    if (opts.format == ExportFormat.HEIF) {
-                        CaptureSaver.saveHeif(
-                            this, bmp, opts.jpegQuality, meta, preset, strength, suffix,
-                        )
-                    } else {
-                        CaptureSaver.saveJpeg(this, bmp, opts.jpegQuality, meta, preset, strength, suffix)
-                    }
+                    CaptureSaver.saveJpeg(this, bmp, opts.jpegQuality, meta, preset, strength, suffix)
                 } finally {
                     bmp.recycle()
                 }
@@ -1497,12 +1460,7 @@ class MainActivity : AppCompatActivity() {
                         DngMetadataReader(file).use { it.read() }
                     }.getOrNull()
                     val raw = try {
-                        decoder.decode(
-                        file, halfSize = false, maxDim = opts.maxDim, quality = 4,
-                        lscAmount = adjustments.studioLscAmount,
-                        rawDenoise = adjustments.studioRawDenoise,
-                        k1Distortion = adjustments.studioK1Distortion,
-                    )
+                        decoder.decode(file, halfSize = false, maxDim = opts.maxDim)
                     } finally {
                         decoder.close()
                     }
