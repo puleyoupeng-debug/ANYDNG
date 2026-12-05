@@ -24,6 +24,11 @@
   code { background:#22222a; padding:2px 6px; border-radius:6px; font-size:13px; }
   .foot { color:#5c5c66; font-size:12.5px; text-align:center; margin-top:18px; }
   .k { color:var(--fg); font-weight:600; }
+  .aihead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:10px; }
+  .aibadge { font-size:11.5px; font-weight:600; letter-spacing:.02em; color:#ffcf6b;
+             background:#3a2a10; border:1px solid #6d4e18; border-radius:999px; padding:3px 10px; white-space:nowrap; }
+  .intro { margin:0; color:#c8c8d0; font-size:14.5px; text-align:justify; }
+  .ainote { margin-top:10px; color:#6d6d79; font-size:12px; }
 </style>
 </head>
 <body>
@@ -39,6 +44,28 @@
       <span class="tag">v1.3.6</span>
       <span class="tag">LibRaw 0.21.2</span>
     </div>
+  </div>
+
+  <div class="card">
+    <div class="aihead">
+      <span class="k">软件介绍</span>
+      <span class="aibadge">本介绍由 AI 总结</span>
+    </div>
+    <p class="intro">
+      AnyCam Mobile 是一款面向手机摄影爱好者的 RAW 后期处理应用，直接读取手机相机输出的 DNG / uRAW 文件（如小米 15 Ultra），在手机端完成从解码、调色到高规格导出的完整流程。内置 30 余种相机风格——徕卡 M9 / M240 / M10-R 的经典影调、富士 X100VI 的 Provia、Velvia、Classic Chrome、Acros 全套胶片模拟，以及 OPPO Find X7 / X8 / X9 Ultra 的大师色彩，配合强度调节与拖拽排序，可以像换胶片一样快速切换观感。
+    </p>
+    <p class="intro" style="margin-top:10px">
+      除风格预设外，还提供曝光、高光、阴影、色温、降噪、锐化、暗角等基础调整，以及独立的 OPPO 大师通道（影调、饱和度、冷暖、青品、Lux）和基于深度图的景深虚化模拟：支持导入米制 NPY 或灰度深度图，自选焦距与光圈，重造大光圈虚化。导出支持原尺寸与 JPEG、Ultra HDR、PNG16、HLG PNG、TIFF16 等多种格式，画质不因移动端而妥协。调参时先给出快速预览，停手后自动补渲全分辨率，兼顾流畅与精度。
+    </p>
+    <ul>
+      <li><b>原生 RAW 解码</b>：DNG / uRAW，双 DCP 配置文件与色彩矩阵标定</li>
+      <li><b>33 种风格预设</b>：徕卡 9 种、富士 X100VI 19 种、OPPO 大师 3 种</li>
+      <li><b>专业调整</b>：曝光 / 高光 / 阴影 / 色温 / 降噪 / 锐化 / 暗角</li>
+      <li><b>大师色彩通道</b>：影调、饱和度、冷暖、青品、Lux 独立控制</li>
+      <li><b>景深模拟</b>：深度图导入（NPY / 灰度）、焦距与光圈可调</li>
+      <li><b>高规格导出</b>：原尺寸 / 4096 / 2048，支持 Ultra HDR、PNG16、HLG PNG、TIFF16 与批量导出</li>
+    </ul>
+    <div class="ainote">以上介绍文字由 AI 根据代码归纳，未经人工逐条核对，实际表现以安装包为准。</div>
   </div>
 
   <div class="card">

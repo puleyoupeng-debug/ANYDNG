@@ -18,6 +18,9 @@ local.properties
 *.iml
 .vscode/
 
+# Release APK served by the static site (kept out of Git, uploaded at deploy time)
+anycam-deploy/*.apk
+
 # Packaged binaries
 *.apk
 *.aab
