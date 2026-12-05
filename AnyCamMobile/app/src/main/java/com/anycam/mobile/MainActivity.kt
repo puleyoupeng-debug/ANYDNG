@@ -1,6 +1,7 @@
 package com.anycam.mobile
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -200,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.photoInfo.setOnClickListener { showDiag() }
 
         exportOptions = loadExportOptions()
         setupLooks()
@@ -1797,9 +1799,22 @@ class MainActivity : AppCompatActivity() {
                 val make = meta?.make ?: raw.make
                 val model = meta?.model ?: raw.model
                 val cam = listOfNotNull(make, model).joinToString(" ").ifBlank { "RAW" }
-                "$cam · ${raw.width}×${raw.height}\n色彩: $colorSourceLabel\n$diagLabel"
+                if (diagLabel.isBlank()) {
+                    "$cam · ${raw.width}×${raw.height}\n色彩: $colorSourceLabel"
+                } else {
+                    "$cam\n点这里查看白点诊断"
+                }
             }
         }
+    }
+
+    private fun showDiag() {
+        if (diagLabel.isBlank()) return
+        AlertDialog.Builder(this)
+            .setTitle("OPPO 白点诊断")
+            .setMessage("色彩: $colorSourceLabel\n$diagLabel")
+            .setPositiveButton("关闭", null)
+            .show()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
