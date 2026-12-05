@@ -54,7 +54,7 @@ object CaptureSaver {
         strength: Float,
         suffix: String = "",
     ): Uri {
-        val name = fileName(suffix, ExportFormat.JPEG)
+        val name = fileName(suffix, ExportFormat.JPEG, preset.name)
         val tempJpeg = File(context.cacheDir, "export_${System.currentTimeMillis()}.jpg")
         try {
             tempJpeg.outputStream().use { out ->
@@ -130,7 +130,7 @@ object CaptureSaver {
                 exif.saveAttributes()
             }
             val encoded = UltraHdrJpeg.encodeJpegs(tempPrimary.readBytes(), tempGainMap.readBytes())
-            val uri = insertEntry(context, fileName(suffix, ExportFormat.UHDR_JPEG), ExportFormat.UHDR_JPEG.mime)
+            val uri = insertEntry(context, fileName(suffix, ExportFormat.UHDR_JPEG, preset.name), ExportFormat.UHDR_JPEG.mime)
             try {
                 context.contentResolver.openOutputStream(uri)?.use { it.write(encoded) }
                     ?: throw IllegalStateException("Cannot open output stream for $uri")
@@ -162,7 +162,7 @@ object CaptureSaver {
         render: (RowSink) -> Unit,
     ): Uri {
         require(format.lossless) { "Not a lossless 16-bit format: $format" }
-        val name = fileName(suffix, format)
+        val name = fileName(suffix, format, preset.name)
         val uri = insertEntry(context, name, format.mime)
         val os = context.contentResolver.openOutputStream(uri)
             ?: throw IllegalStateException("Cannot open output stream for $uri")
@@ -185,9 +185,11 @@ object CaptureSaver {
         return uri
     }
 
-    private fun fileName(suffix: String, format: ExportFormat): String {
+    private fun fileName(suffix: String, format: ExportFormat, styleName: String): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return "AnyCam_${stamp}${suffix}.${format.ext}"
+        val tag = styleName.trim().replace(Regex("[^\\p{L}\\p{N}_-]+"), "_").trim('_')
+        val style = if (tag.isEmpty()) "" else "_$tag"
+        return "AnyCam_${stamp}${style}${suffix}.${format.ext}"
     }
 
     private fun insertEntry(context: Context, name: String, mime: String): Uri {

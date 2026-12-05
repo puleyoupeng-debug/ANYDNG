@@ -89,7 +89,8 @@ object ColorEngine {
     // image no longer looks flat/hazy after the uniform auto-exposure lift.
     // Tuned against three Xiaomi 15 Ultra DNGs.
     private const val SHAPE_LUT_SIZE = 4096
-    private const val BLACK_POINT = 0.030f
+    private const val BLACK_POINT = 0.015f
+    private const val SHAPE_GAMMA = 0.78f
     private const val SHOULDER_T = 0.78f
     private const val SHOULDER_M = 0.94f
     private val SHAPE_LUT = FloatArray(SHAPE_LUT_SIZE + 1) { i ->
@@ -104,6 +105,11 @@ object ColorEngine {
                 Math.tanh(1.0).toFloat()
             x = SHOULDER_T + (SHOULDER_M - SHOULDER_T) * k
         }
+        // Balanced shadow/midtone lift: the global auto-exposure is capped by a bright
+        // sky on backlit scenes, which leaves the subject crushed. A gentle display-space
+        // gamma raises shadows/mids far more than the highlights (~+80% at p50, +8% at
+        // p90 on a real backlit DNG) without blowing the sky.
+        x = Math.pow(x.toDouble(), SHAPE_GAMMA.toDouble()).toFloat()
         if (x > 1f) 1f else x
     }
 

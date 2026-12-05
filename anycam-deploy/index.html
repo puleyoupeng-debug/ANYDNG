@@ -71,7 +71,8 @@
   <div class="card">
     <div class="k">本版更新（v1.3.0）</div>
     <ul>
-      <li><b>修复 OPPO 风格偏黄/偏青</b>：<code>ccm</code> 现直接作用于相机 RGB（解码器已完成白平衡），不再先做一次相机→sRGB 变换再套 <code>ccm</code>，避免二次校色造成的过饱和与色相旋转（天空发青、绿植发黄）；白点保持中性</li>
+      <li><b>非 OPPO 风格导出提亮</b>：通用色调链增加平衡的暗部/中间调提升（逆光高动态场景不再明显偏暗），并降低黑场裁切；高光用软肩过渡，天空不过曝</li>
+      <li><b>导出文件名附加风格名</b>：如 <code>AnyCam_20261205_123526_富士.jpg</code>，便于区分不同风格导出</li>
       <li><b>开屏首页免责声明</b>：Mobile 与 Studio 首页增加个人学习用途与版权/效果免责说明</li>
       <li><b>OPPO Master 引擎</b>：大师影调渲染，保留 <code>p3ToSrgbLinear</code>、<code>layerScale</code> 两处修复</li>
       <li><b>景深虚化</b>：深度信息驱动的背景虚化</li>
