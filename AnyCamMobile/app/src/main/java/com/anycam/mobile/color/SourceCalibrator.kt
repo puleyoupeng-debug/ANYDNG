@@ -37,11 +37,14 @@ object SourceCalibrator {
         0.0160f,  0.0894f,  0.9748f,
     )
 
-    // ProPhoto_D50 -> XYZ_D50 (inverse of the above).
+    // ProPhoto_D50 -> XYZ_D50: the exact inverse of XYZ_TO_PROPHOTO above.
+    // The previous hand-rounded values were NOT the inverse (their product was a
+    // ~1.05/1.03/1.00 diagonal), which lifted red by ~15% and made renderings
+    // look yellow/warm whenever this DNG fallback matrix was used.
     private val PROPHOTO_TO_XYZ = floatArrayOf(
-         1.2485f, -0.3907f,  0.1056f,
-         0.1118f,  0.8933f, -0.0251f,
-        -0.0187f, -0.0761f,  1.0266f,
+         1.1844678f, -0.3786441f,  0.1040176f,
+         0.1056540f,  0.8694704f, -0.0107361f,
+        -0.0291311f, -0.0735252f,  1.0251288f,
     )
 
     // XYZ_D65 -> linear sRGB (ITU-R BT.709 inverse).

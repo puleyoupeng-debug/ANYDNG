@@ -362,10 +362,15 @@ private class LookRenderer(
         s9_0 = srgbToX9u[0]; s9_1 = srgbToX9u[1]; s9_2 = srgbToX9u[2]
         s9_3 = srgbToX9u[3]; s9_4 = srgbToX9u[4]; s9_5 = srgbToX9u[5]
         s9_6 = srgbToX9u[6]; s9_7 = srgbToX9u[7]; s9_8 = srgbToX9u[8]
-        // White-balance: the X9U camera neutral of sRGB white (1,1,1), green-normalised,
-        // gives the base gains that map a neutral into the X9U working point. The
-        // temperature warmth/cool trim is layered on top to preserve the UI control.
-        val (wx, wy, wz) = mulMat3(srgbToX9u, 1f, 1f, 1f)
+        // White-balance: map the source's actual neutral into the X9U working point.
+        // The source neutral is the sRGB value the supplied [neutralDisplay] gives for
+        // camera white-balance space (1,1,1) — using a literal (1,1,1) assumes the
+        // source matrix is perfectly neutral, so any residual white offset in the
+        // matrix (e.g. a slightly warm DNG fallback matrix) became a visible cast.
+        val nx = m0 + m1 + m2
+        val ny = m3 + m4 + m5
+        val nz = m6 + m7 + m8
+        val (wx, wy, wz) = mulMat3(srgbToX9u, nx, ny, nz)
         val dcpGainR = if (wx != 0f) wy / wx else 1f
         val dcpGainB = if (wz != 0f) wy / wz else 1f
         gainR = (dcpGainR * (1f + params.temperature * 0.22f)).coerceAtLeast(0.05f)
