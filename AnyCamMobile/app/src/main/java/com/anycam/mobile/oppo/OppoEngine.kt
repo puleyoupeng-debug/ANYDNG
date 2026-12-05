@@ -228,84 +228,6 @@ object OppoEngine {
         return OppoUltraHdr(sdr, gainMap)
     }
 
-    /**
-     * Temporary yellow-cast diagnostic: selects the brightest 1% of camera pixels (the same
-     * sampling as the white-point readout) and reports the mean colour at every OPPO stage:
-     * CCM output, builtin code, LUT output and the final SDR sRGB value. Comparing the
-     * per-stage ratios shows which stage introduces the cast.
-     */
-    fun diagnoseStages(
-        rgb16: ShortArray,
-        width: Int,
-        height: Int,
-        neutralDisplay: FloatArray?,
-        params: OppoParams,
-    ): String {
-        val parsed = requireLoaded()
-        validateInput(rgb16, width, height, neutralDisplay, params)
-
-        // Brightest 1% by camera-RGB luma on a strided grid (matches computeDiag).
-        val total = width * height
-        val step = (total / 20000).coerceAtLeast(1)
-        val sampleTotal = (total + step - 1) / step
-        val luma = FloatArray(sampleTotal)
-        val linearIndex = IntArray(sampleTotal)
-        var n = 0
-        var i = 0
-        while (i < total) {
-            val at = i * 3
-            val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
-            val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
-            val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
-            luma[n] = 0.299f * r + 0.587f * g + 0.114f * b
-            linearIndex[n] = i
-            n++
-            i += step
-        }
-        val topN = (n / 100).coerceAtLeast(1)
-        val order = (0 until n).sortedByDescending { luma[it] }
-
-        val look = prepareLook(parsed, rgb16, width, height, neutralDisplay, params)
-        val small = buildSmallHlg(look, rgb16, width, height)
-        val sdr = SdrRenderer(look, buildAffineMap(small, parsed.tonecurve), width, height)
-
-        val ccmSum = DoubleArray(3)
-        val codeSum = DoubleArray(3)
-        val lutSum = DoubleArray(3)
-        val sdrSum = DoubleArray(3)
-        val ccm = FloatArray(3)
-        val code = FloatArray(3)
-        val lut = FloatArray(3)
-        val encoded = FloatArray(3)
-        for (k in 0 until topN) {
-            val index = linearIndex[order[k]]
-            val at = index * 3
-            // renderPixel re-runs hlgAt, so the staged values below are exactly the ones
-            // that produced this pixel's final SDR output.
-            sdr.renderPixel(rgb16, at, index % width, index / width, encoded, null, 0, null, 0)
-            look.copyCcm(ccm)
-            look.copyCode(code)
-            look.copyStyled(lut)
-            for (c in 0 until 3) {
-                ccmSum[c] += ccm[c].toDouble()
-                codeSum[c] += code[c].toDouble()
-                lutSum[c] += lut[c].toDouble()
-                sdrSum[c] += encoded[c].toDouble()
-            }
-        }
-
-        fun mean(sum: DoubleArray): String =
-            "%.3f/%.3f/%.3f".format(sum[0] / topN, sum[1] / topN, sum[2] / topN)
-
-        return buildString {
-            append("OPPO 分级 look=").append(params.look).append(" n=").append(topN)
-            append("\nCCM=").append(mean(ccmSum))
-            append("\ncode=").append(mean(codeSum))
-            append("\nLUT=").append(mean(lutSum))
-            append("\nSDR=").append(mean(sdrSum))
-        }
-    }
-
     private fun requireLoaded(): OppoMaster = master
         ?: throw IllegalStateException("OPPO look is not loaded; call OppoEngine.load(context) first")
 
@@ -411,14 +333,11 @@ private class LookRenderer(
     private val luxBlend = params.lux > master.luxThreshold
     private val code = FloatArray(3)
     private val styled = FloatArray(3)
-    /** Last CCM output, retained only so the yellow-cast diagnostic can read it. */
-    private val ccmOut = FloatArray(3)
 
     /** Per-thread scratch so parallel row workers can share this renderer. */
     private class Scratch {
         val code = FloatArray(3)
         val styled = FloatArray(3)
-        val ccm = FloatArray(3)
     }
     private val scratch = object : ThreadLocal<Scratch>() {
         override fun initialValue() = Scratch()
@@ -514,25 +433,11 @@ private class LookRenderer(
         out[2] = code[2]
     }
 
-    /** Last CCM output (before the builtin encoding) — diagnostics only. */
-    fun copyCcm(out: FloatArray) {
-        out[0] = ccmOut[0]
-        out[1] = ccmOut[1]
-        out[2] = ccmOut[2]
+    /** Runs the camera→CCM→ProProc front stage for one pixel into [codeOut]. */
+    fun frontAt(rgb16: ShortArray, at: Int) {        frontInto(rgb16, at, code)
     }
 
-    /** Last LUT output (after BasicTone, before the strength blend) — diagnostics only. */
-    fun copyStyled(out: FloatArray) {
-        out[0] = styled[0]
-        out[1] = styled[1]
-        out[2] = styled[2]
-    }
-
-    fun frontAt(rgb16: ShortArray, at: Int) {
-        frontInto(rgb16, at, code, ccmOut)
-    }
-
-    private fun frontInto(rgb16: ShortArray, at: Int, codeOut: FloatArray, ccmOutArr: FloatArray) {
+    private fun frontInto(rgb16: ShortArray, at: Int, codeOut: FloatArray) {
         val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
         val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
         val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
@@ -554,9 +459,6 @@ private class LookRenderer(
         val lr = ccm[0] * wr + ccm[1] * wg + ccm[2] * wb
         val lg = ccm[3] * wr + ccm[4] * wg + ccm[5] * wb
         val lb = ccm[6] * wr + ccm[7] * wg + ccm[8] * wb
-        ccmOutArr[0] = lr
-        ccmOutArr[1] = lg
-        ccmOutArr[2] = lb
         encodeMain(lr, lg, lb, codeOut)
     }
 
@@ -572,7 +474,7 @@ private class LookRenderer(
     /** Thread-safe [hlgAt] for the parallel row renderer (no shared mutable state). */
     fun hlgAtFast(rgb16: ShortArray, at: Int, out: FloatArray) {
         val s = scratch.get()
-        frontInto(rgb16, at, s.code, s.ccm)
+        frontInto(rgb16, at, s.code)
         sampleTrilinear(composed!!, OPPO_LMT_SIZE, s.code[0], s.code[1], s.code[2], s.styled)
         out[0] = s.code[0] + (s.styled[0] - s.code[0]) * strength
         out[1] = s.code[1] + (s.styled[1] - s.code[1]) * strength

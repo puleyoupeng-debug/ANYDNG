@@ -29,14 +29,14 @@
 <body>
 <div class="wrap">
   <h1>AnyCam Mobile</h1>
-  <div class="sub">小米 15 Ultra · RAW 风格化处理器 · v1.3.5 · 全风格多核渲染版</div>
+  <div class="sub">小米 15 Ultra · RAW 风格化处理器 · v1.3.6 · 交互式渐进渲染版</div>
 
   <div class="card">
     <a class="btn" href="AnyCamMobile-debug.apk" download>下载 APK（23 MB）</a>
     <div class="meta">
       <span class="tag">arm64-v8a</span>
       <span class="tag">Android 9+</span>
-      <span class="tag">v1.3.5</span>
+      <span class="tag">v1.3.6</span>
       <span class="tag">LibRaw 0.21.2</span>
     </div>
   </div>
@@ -44,13 +44,14 @@
   <div class="card">
     <div class="k">本版更新</div>
     <ul>
-      <li><b>全风格多核渲染</b>：非 OPPO 风格（含原图）也改为按行分块并行，预览、切风格、导出统一走 4 线程渲染池</li>
+      <li><b>交互式渐进渲染</b>：拖动滑杆时先以 1200px 快速出图，停手 280ms 后自动补全 2048px 全分辨率</li>
+      <li><b>缩略图并行生成</b>：整排风格缩略图同时渲染，打开照片后风格预览出现更快</li>
+      <li><b>移除白点诊断入口</b>：顶栏不再响应点击，界面更干净</li>
       <li><b>全流程加速</b>：OPPO、原图、导出共用多核渲染池；原图路径也改为分块并行，启动时后台预解析 OPPO 资源</li>
       <li><b>OPPO 暖调默认 80%</b>：新打开照片即保留八成 OPPO 暖调，可在 0–100% 任意调节</li>
       <li><b>OPPO 渲染加速</b>：逐像素改为多核分块渲染 + 16 位 sRGB 查表，去掉每像素 9 次 pow，预览/切换风格明显更快</li>
       <li><b>OPPO 暖调调节</b>：OPPO 风格专属，0% 完全回拉原图色彩、100% 保留 OPPO 原始暖调，中间可调</li>
       <li><b>修复 OPPO 风格偏黄</b>：OPPO 只贡献明暗、对比与锐度，色相/饱和度回拉原图，肤色和灰面不再偏黄</li>
-      <li><b>新增 OPPO 分级诊断</b>：点照片信息栏可查看 CCM → builtin → LUT → SDR 各级白点均值，定位偏黄色出现在哪一级</li>
       <li><b>色噪/紫边抑制</b>：DCB 去马赛克 + 色度降噪 + 去边，彩色杂点与紫边明显减轻</li>
       <li><b>导出更清晰</b>：提升基线锐化，并补回相机级色度增强，红色细笔画不再发淡</li>
       <li><b>修复预览假色</b>：预览改用完整去马赛克，黑字不再发绿，与导出色彩一致</li>

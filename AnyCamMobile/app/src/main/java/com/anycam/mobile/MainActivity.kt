@@ -47,6 +47,7 @@ import com.anycam.mobile.color.ColorEngine
 import com.anycam.mobile.color.DcpProfiles
 import com.anycam.mobile.color.LookPreset
 import com.anycam.mobile.color.Looks
+import com.anycam.mobile.color.RenderPool
 import com.anycam.mobile.color.SourceCalibrator
 import com.anycam.mobile.databinding.ActivityMainBinding
 import com.anycam.mobile.raw.DngMetadata
@@ -61,10 +62,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.Callable
 import kotlin.math.roundToInt
 
 private const val TAG = "AnyCam/Main"
@@ -100,8 +103,6 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var neutralDisplayMatrix: FloatArray? = null
     /** Short description of which colour calibration produced the neutral matrix. */
     @Volatile private var colorSourceLabel: String = ""
-    /** Temporary on-screen diagnostics for the OPPO yellow-cast investigation. */
-    @Volatile private var diagLabel: String = ""
 
     // Render outputs
     @Volatile private var neutralBitmap: Bitmap? = null
@@ -123,6 +124,12 @@ class MainActivity : AppCompatActivity() {
     // detect that it has been superseded and discard its result.
     @Volatile private var openGeneration = 0
     private var renderJob: Job? = null
+    private var settleJob: Job? = null
+    /** True while a preview render was done at reduced resolution (slider drag). */
+    private var pendingFast = false
+    /** Cached downsampled source for interactive (low-res) renders. */
+    private var interactiveSrcFor: ShortArray? = null
+    private var interactiveThumb: Thumb? = null
     private var thumbJob: Job? = null
     private var batchJob: Job? = null
 
@@ -201,7 +208,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        binding.photoInfo.setOnClickListener { showDiag() }
 
         exportOptions = loadExportOptions()
         setupLooks()
@@ -387,7 +393,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.edit()
                     .putFloat(strengthKey(currentPreset.id), currentStrength)
                     .apply()
-                scheduleRender()
+                scheduleRender(fast = true)
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {}
             override fun onStopTrackingTouch(sb: SeekBar?) {}
@@ -402,37 +408,37 @@ class MainActivity : AppCompatActivity() {
             adjustments = adjustments.copy(exposure = (progress - 100) / 50f)
             binding.exposureValue.text =
                 String.format(Locale.US, "%+.1f EV", adjustments.exposure)
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         configureAdjustBar(binding.highlightsBar, 200, 100) { progress ->
             adjustments = adjustments.copy(highlights = (progress - 100) / 100f)
             binding.highlightsValue.text = signedPercent(adjustments.highlights)
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         configureAdjustBar(binding.shadowsBar, 200, 100) { progress ->
             adjustments = adjustments.copy(shadows = (progress - 100) / 100f)
             binding.shadowsValue.text = signedPercent(adjustments.shadows)
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         configureAdjustBar(binding.temperatureBar, 200, 100) { progress ->
             adjustments = adjustments.copy(temperature = (progress - 100) / 100f)
             binding.temperatureValue.text = signedPercent(adjustments.temperature)
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         configureAdjustBar(binding.denoiseBar, 100, 0) { progress ->
             adjustments = adjustments.copy(denoise = progress / 100f)
             binding.denoiseValue.text = "$progress"
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         configureAdjustBar(binding.sharpenBar, 100, 0) { progress ->
             adjustments = adjustments.copy(sharpen = progress / 100f)
             binding.sharpenValue.text = "$progress"
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         configureAdjustBar(binding.vignetteBar, 200, 100) { progress ->
             adjustments = adjustments.copy(vignette = (progress - 100) / 100f)
             binding.vignetteValue.text = signedPercent(adjustments.vignette)
-            scheduleRender()
+            scheduleRender(fast = true)
         }
 
         binding.adjustToggle.setOnClickListener {
@@ -452,13 +458,13 @@ class MainActivity : AppCompatActivity() {
         val oppo = advancedGroup("OPPO Master · BasicTone")
         oppoControls = oppo
         oppo.visibility = if (currentPreset.oppoLook != null) View.VISIBLE else View.GONE
-        addOppoSlider(oppo, "影调") { v -> adjustments = adjustments.copy(oppoTone = v); scheduleRender() }
-        addOppoSlider(oppo, "饱和度") { v -> adjustments = adjustments.copy(oppoSaturation = v); scheduleRender() }
-        addOppoSlider(oppo, "冷暖") { v -> adjustments = adjustments.copy(oppoWarmth = v); scheduleRender() }
-        addOppoSlider(oppo, "青品") { v -> adjustments = adjustments.copy(oppoTint = v); scheduleRender() }
+        addOppoSlider(oppo, "影调") { v -> adjustments = adjustments.copy(oppoTone = v); scheduleRender(fast = true) }
+        addOppoSlider(oppo, "饱和度") { v -> adjustments = adjustments.copy(oppoSaturation = v); scheduleRender(fast = true) }
+        addOppoSlider(oppo, "冷暖") { v -> adjustments = adjustments.copy(oppoWarmth = v); scheduleRender(fast = true) }
+        addOppoSlider(oppo, "青品") { v -> adjustments = adjustments.copy(oppoTint = v); scheduleRender(fast = true) }
         val warmRow = advancedSliderRow("暖调", 100, 80, 0, "%") { progress ->
             adjustments = adjustments.copy(oppoWarmRetention = progress / 100f)
-            scheduleRender()
+            scheduleRender(fast = true)
         }
         oppo.addView(warmRow.first)
         advancedResetters += {
@@ -983,7 +989,6 @@ class MainActivity : AppCompatActivity() {
                     dngMatrix != null -> "DNG 内置矩阵"
                     else -> "默认矩阵"
                 }
-                diagLabel = computeDiag(raw, neutralDisplay, sceneCct)
 
                 // 5. Render neutral + styled bitmaps.
                 withContext(Dispatchers.Main) {
@@ -1056,7 +1061,6 @@ class MainActivity : AppCompatActivity() {
                         currentMetadata = null
                         neutralDisplayMatrix = null
                         colorSourceLabel = ""
-                        diagLabel = ""
                         invalidateBokehCache()
                         thumbJob?.cancel()
                         thumbCache.clear()
@@ -1147,26 +1151,38 @@ class MainActivity : AppCompatActivity() {
         val adj = Adjustments(oppoSceneCct = adjustments.oppoSceneCct)
 
         thumbJob = ioScope.launch {
-            for (look in looks) {
-                val bmp = try {
-                    ColorEngine.renderStyled(
-                        data, tw, th, neutralDisplay, look, loadStrength(look.id), adj,
-                    )
-                } catch (_: Exception) {
-                    null
-                }
-                if (bmp != null) {
-                    try {
-                        withContext(Dispatchers.Main) {
-                            adapter.setThumb(look.id, bmp)
-                            thumbCache[look.id] = bmp
-                            sheetCells[look.id]?.setImageBitmap(bmp)
-                        }
-                    } catch (ce: CancellationException) {
-                        // A new photo is loading — drop this thumbnail instead of leaking it.
-                        if (!bmp.isRecycled) bmp.recycle()
-                        throw ce
+            // Render the whole strip in parallel; thumbnails are small, so this mostly
+            // hides per-style setup cost (OPPO LUT/affine) behind the other styles.
+            val futures = looks.map { look ->
+                RenderPool.exec.submit(Callable {
+                    look to try {
+                        ColorEngine.renderStyled(
+                            data, tw, th, neutralDisplay, look, loadStrength(look.id), adj,
+                        )
+                    } catch (_: Exception) {
+                        null
                     }
+                })
+            }
+            var cancelled = false
+            for (future in futures) {
+                val result = try { future.get() } catch (_: Exception) { continue }
+                val bmp = result.second ?: continue
+                // A new photo is loading — collect and drop every pending thumbnail
+                // instead of leaking the bitmaps that are still being produced.
+                if (cancelled) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    continue
+                }
+                try {
+                    withContext(Dispatchers.Main) {
+                        adapter.setThumb(result.first.id, bmp)
+                        thumbCache[result.first.id] = bmp
+                        sheetCells[result.first.id]?.setImageBitmap(bmp)
+                    }
+                } catch (ce: CancellationException) {
+                    if (!bmp.isRecycled) bmp.recycle()
+                    cancelled = true
                 }
             }
         }
@@ -1174,29 +1190,42 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------- Re-rendering on param change ----------------
 
-    private fun scheduleRender() {
+    /**
+     * [fast] renders at a reduced resolution for immediate slider feedback; a full
+     * resolution render is scheduled automatically once the user stops dragging.
+     */
+    private fun scheduleRender(fast: Boolean = false) {
         val raw = currentRaw ?: return
         val neutralDisplay = neutralDisplayMatrix
         val preset = currentPreset
         val strength = currentStrength
         val adj = adjustments
 
+        if (!fast) settleJob?.cancel()
         val generation = ++renderGeneration
         if (renderInFlight) {
             // Coalesce: let the running render finish (it will be discarded) and
             // re-render once with the latest parameters. Serialising renders caps
             // peak memory use while the user drags a slider.
             renderPending = true
+            pendingFast = pendingFast || fast
             return
         }
         renderInFlight = true
+        pendingFast = false
 
         renderJob = ioScope.launch {
             var styled: Bitmap? = null
+            var renderedFast = false
             try {
-                val renderRgb = previewRgb(raw, photoFocal(currentMetadata))
+                val src = if (fast) {
+                    renderedFast = true
+                    interactiveSource(raw)
+                } else {
+                    Thumb(previewRgb(raw, photoFocal(currentMetadata)), raw.width, raw.height)
+                }
                 styled = ColorEngine.renderStyled(
-                    renderRgb, raw.width, raw.height,
+                    src.rgb, src.w, src.h,
                     neutralDisplay, preset, strength, adj,
                 )
                 val hist = computeHistogram(styled)
@@ -1226,11 +1255,39 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.Main + NonCancellable) {
                     renderInFlight = false
                     val again = renderPending && !isDestroyed
+                    val againFast = pendingFast
                     renderPending = false
-                    if (again) scheduleRender()
+                    pendingFast = false
+                    if (again) {
+                        scheduleRender(againFast)
+                    } else if (renderedFast && generation == renderGeneration && !isDestroyed) {
+                        scheduleSettle()
+                    }
                 }
             }
         }
+    }
+
+    /** Re-renders at full preview resolution once slider interaction has paused. */
+    private fun scheduleSettle() {
+        settleJob?.cancel()
+        settleJob = ioScope.launch {
+            delay(280)
+            withContext(Dispatchers.Main) {
+                if (!isDestroyed && !renderInFlight) scheduleRender()
+            }
+        }
+    }
+
+    /** Downsampled preview source reused across fast slider renders. */
+    private fun interactiveSource(raw: RawImage): Thumb {
+        val full = previewRgb(raw, photoFocal(currentMetadata))
+        val cached = interactiveThumb
+        if (cached != null && interactiveSrcFor === full) return cached
+        val thumb = downsampleRgb16(full, raw.width, raw.height, 1200)
+        interactiveSrcFor = full
+        interactiveThumb = thumb
+        return thumb
     }
 
     // ---------------- Export settings ----------------
@@ -1766,46 +1823,6 @@ class MainActivity : AppCompatActivity() {
         binding.saveButton.isEnabled = !loading && currentRaw != null
     }
 
-    /**
-     * Temporary diagnostics: mean of the brightest 1% pixels in camera RGB and after the
-     * source matrix. If the camera white is neutral but the matrix white is not, the cast
-     * comes from the matrix; if both are neutral, it comes from the OPPO stage itself.
-     */
-    private fun computeDiag(raw: RawImage, m: FloatArray?, cct: Float): String {
-        val total = raw.width * raw.height
-        val step = (total / 20000).coerceAtLeast(1)
-        val lumas = ArrayList<Float>(total / step + 1)
-        val colors = ArrayList<FloatArray>(total / step + 1)
-        var i = 0
-        while (i < total) {
-            val at = i * 3
-            val r = (raw.linearRgb[at].toInt() and 0xFFFF) / 65535f
-            val g = (raw.linearRgb[at + 1].toInt() and 0xFFFF) / 65535f
-            val b = (raw.linearRgb[at + 2].toInt() and 0xFFFF) / 65535f
-            lumas.add(0.299f * r + 0.587f * g + 0.114f * b)
-            colors.add(floatArrayOf(r, g, b))
-            i += step
-        }
-        val order = lumas.indices.sortedByDescending { lumas[it] }
-        val topN = (order.size / 100).coerceAtLeast(1)
-        var cr = 0f
-        var cg = 0f
-        var cb = 0f
-        for (k in 0 until topN) {
-            val p = colors[order[k]]
-            cr += p[0]; cg += p[1]; cb += p[2]
-        }
-        cr /= topN; cg /= topN; cb /= topN
-        val nr = m?.let { it[0] * cr + it[1] * cg + it[2] * cb } ?: cr
-        val ng = m?.let { it[3] * cr + it[4] * cg + it[5] * cb } ?: cg
-        val nb = m?.let { it[6] * cr + it[7] * cg + it[8] * cb } ?: cb
-        val rows = m?.let {
-            "%.2f/%.2f/%.2f".format(it[0] + it[1] + it[2], it[3] + it[4] + it[5], it[6] + it[7] + it[8])
-        } ?: "I"
-        return "CCT=${cct.roundToInt()}K 行和=$rows\n白点 cam=%.2f/%.2f/%.2f srgb=%.2f/%.2f/%.2f"
-            .format(cr, cg, cb, nr, ng, nb)
-    }
-
     private fun updatePhotoInfo() {
         val meta = currentMetadata
         val raw = currentRaw
@@ -1815,49 +1832,7 @@ class MainActivity : AppCompatActivity() {
                 val make = meta?.make ?: raw.make
                 val model = meta?.model ?: raw.model
                 val cam = listOfNotNull(make, model).joinToString(" ").ifBlank { "RAW" }
-                if (diagLabel.isBlank()) {
-                    "$cam · ${raw.width}×${raw.height}\n色彩: $colorSourceLabel"
-                } else {
-                    "$cam\n点这里查看白点诊断"
-                }
-            }
-        }
-    }
-
-    private fun showDiag() {
-        if (diagLabel.isBlank()) return
-        val raw = currentRaw
-        val matrix = neutralDisplayMatrix
-        val preset = currentPreset
-        val strength = currentStrength
-        val adj = adjustments
-        val base = "色彩: $colorSourceLabel\n$diagLabel"
-        // The staged readout re-runs the OPPO pipeline, so only offer it when the current
-        // look actually goes through OPPO and compute it lazily when the label is tapped.
-        if (raw == null || preset.oppoLook == null || strength <= 0f) {
-            AlertDialog.Builder(this)
-                .setTitle("OPPO 白点诊断")
-                .setMessage(base)
-                .setPositiveButton("关闭", null)
-                .show()
-            return
-        }
-        val dialog = AlertDialog.Builder(this)
-            .setTitle("OPPO 白点诊断")
-            .setMessage("$base\n\nOPPO 分级计算中…")
-            .setPositiveButton("关闭", null)
-            .show()
-        ioScope.launch {
-            val staged = runCatching {
-                OppoEngine.diagnoseStages(
-                    raw.linearRgb, raw.width, raw.height, matrix,
-                    oppoParams(preset, strength.coerceIn(0f, 1f), adj),
-                )
-            }.getOrElse { "分级诊断失败: ${it.message}" }
-            withContext(Dispatchers.Main) {
-                if (raw === currentRaw && dialog.isShowing) {
-                    dialog.setMessage("$base\n\n$staged")
-                }
+                "$cam · ${raw.width}×${raw.height}\n色彩: $colorSourceLabel"
             }
         }
     }
