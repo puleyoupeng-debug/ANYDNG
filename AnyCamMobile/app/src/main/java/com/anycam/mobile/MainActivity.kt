@@ -1,9 +1,12 @@
 package com.anycam.mobile
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.Gravity
@@ -134,6 +137,8 @@ class MainActivity : AppCompatActivity() {
     private var stripFilter: String? = null
 
     private var isComparing = false
+    /** A render was discarded because the user was holding "compare original". */
+    @Volatile private var compareDirty = false
 
     private val openFileLauncher = registerForActivityResult(
         ActivityResultContracts.PickVisualMedia(),
@@ -163,6 +168,26 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) importDepth(uri)
+    }
+
+    /** API 28 still needs the legacy runtime storage permission for MediaStore writes. */
+    private var pendingWriteAction: (() -> Unit)? = null
+    private val writePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        val action = pendingWriteAction
+        pendingWriteAction = null
+        if (granted) action?.invoke() else toast("需要存储权限才能导出")
+    }
+
+    private fun hasWritePermission(): Boolean =
+        Build.VERSION.SDK_INT > Build.VERSION_CODES.P ||
+            checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+
+    private fun requestWritePermission(action: () -> Unit) {
+        pendingWriteAction = action
+        writePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
     }
 
     /** True when the system photo picker (with 全部/影集 albums) is available. */
@@ -653,6 +678,12 @@ class MainActivity : AppCompatActivity() {
                 isComparing = false
                 showPreview(styledBitmap ?: neutralBitmap)
                 binding.comparePill.visibility = View.GONE
+                // While the original was showing we may have discarded a newer render;
+                // re-run it so the styled view reflects the latest sliders.
+                if (compareDirty) {
+                    compareDirty = false
+                    scheduleRender()
+                }
             }
         }
     }
@@ -771,11 +802,26 @@ class MainActivity : AppCompatActivity() {
     private fun photoFocal(meta: DngMetadata?): Float? =
         meta?.focalLength35mm?.takeIf { it.isFinite() && it > 0f }
 
-    private fun applyBokeh(rgb: ShortArray, width: Int, height: Int, photoFocalMm: Float?): ShortArray {
-        if (!bokehEnabled) return rgb
+    private data class BokehSnapshot(
+        val enabled: Boolean,
+        val options: BokehOptions,
+        val depth: DepthMap?,
+    )
+
+    /** Immutable copy so background export isn't affected by live UI edits. */
+    private fun bokehSnapshot() = BokehSnapshot(bokehEnabled, bokehOptions, currentDepth)
+
+    private fun applyBokeh(
+        rgb: ShortArray,
+        width: Int,
+        height: Int,
+        photoFocalMm: Float?,
+        snap: BokehSnapshot,
+    ): ShortArray {
+        if (!snap.enabled) return rgb
         return BokehEngine.apply(
-            rgb, width, height, currentDepth,
-            bokehOptions.copy(photoFocalMm = photoFocalMm),
+            rgb, width, height, snap.depth,
+            snap.options.copy(photoFocalMm = photoFocalMm),
         )
     }
 
@@ -882,7 +928,7 @@ class MainActivity : AppCompatActivity() {
                 // export exactly. LibRaw's half_size mode skips AHD and produces
                 // false colour (e.g. green fringes) on fine high-contrast detail
                 // such as thin black text; maxDim still caps the stored size.
-                val raw = decoder.decode(cachedFile, halfSize = true, maxDim = 2048, quality = 1)
+                val raw = decoder.decode(cachedFile, halfSize = false, maxDim = 2048, quality = 1)
                 decoder.close()
                 OppoEngine.load(this@MainActivity)
                 invalidateBokehCache()
@@ -965,6 +1011,32 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     setLoading(false, null)
+                    // A failed open must not leave the previous photo's state behind:
+                    // its cached file was already deleted, so exporting it would fail.
+                    if (openGen == openGeneration) {
+                        val oldNeutral = neutralBitmap
+                        val oldStyled = styledBitmap
+                        neutralBitmap = null
+                        styledBitmap = null
+                        oldNeutral?.let { if (!it.isRecycled) it.recycle() }
+                        oldStyled?.let { if (it !== oldNeutral && !it.isRecycled) it.recycle() }
+                        previewBitmap?.let { if (!it.isRecycled) it.recycle() }
+                        previewBitmap = null
+                        binding.preview.setImageDrawable(null)
+                        currentRaw = null
+                        currentMetadata = null
+                        neutralDisplayMatrix = null
+                        colorSourceLabel = ""
+                        invalidateBokehCache()
+                        thumbJob?.cancel()
+                        thumbCache.clear()
+                        (binding.looksList.adapter as? LookAdapter)?.clearThumbs()
+                        sheetCells.values.forEach { it.setImageDrawable(null) }
+                        binding.histogram.visibility = View.GONE
+                        binding.bottomPanel.visibility = View.GONE
+                        binding.saveButton.isEnabled = false
+                        updatePhotoInfo()
+                    }
                     binding.emptyState.visibility = View.VISIBLE
                     toast(getString(R.string.open_failed, e.message ?: "未知错误"))
                 }
@@ -1110,7 +1182,9 @@ class MainActivity : AppCompatActivity() {
                             old.recycle()
                         }
                     } else if (!bmp.isRecycled) {
-                        // Stale render or currently comparing — discard.
+                        // Stale render or currently comparing — discard. Remember if we
+                        // dropped a current render so compare-end can re-run it.
+                        if (generation == renderGeneration && isComparing) compareDirty = true
                         bmp.recycle()
                     }
                 }
@@ -1310,11 +1384,16 @@ class MainActivity : AppCompatActivity() {
         val srcFile = currentRawFile ?: run {
             toast(getString(R.string.no_photo)); return
         }
+        if (!hasWritePermission()) {
+            requestWritePermission { exportCurrent(opts) }
+            return
+        }
         val meta = currentMetadata
         val preset = currentPreset
         val strength = currentStrength
         val adj = adjustments
         val nd = neutralDisplayMatrix
+        val bokeh = bokehSnapshot()
         if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
             toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
             return
@@ -1334,7 +1413,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 dims = "${raw.width}×${raw.height}"
 
-                exportDecoded(raw, meta, nd, opts, preset, strength, adj)
+                exportDecoded(raw, meta, nd, opts, preset, strength, adj, bokeh)
 
                 withContext(Dispatchers.Main) {
                     setLoading(false, null)
@@ -1374,10 +1453,11 @@ class MainActivity : AppCompatActivity() {
         preset: LookPreset,
         strength: Float,
         adj: Adjustments,
+        bokeh: BokehSnapshot,
         suffix: String = "",
     ) {
         if (preset.oppoLook != null) OppoEngine.load(this)
-        val rgb = applyBokeh(raw.linearRgb, raw.width, raw.height, photoFocal(meta))
+        val rgb = applyBokeh(raw.linearRgb, raw.width, raw.height, photoFocal(meta), bokeh)
         when (opts.format) {
             ExportFormat.JPEG -> {
                 val bmp = if (preset.id == "none" || strength <= 0f) {
@@ -1434,10 +1514,15 @@ class MainActivity : AppCompatActivity() {
     // ---------------- Batch export ----------------
 
     private fun startBatchExport(uris: List<Uri>) {
+        if (!hasWritePermission()) {
+            requestWritePermission { startBatchExport(uris) }
+            return
+        }
         val opts = exportOptions
         val preset = currentPreset
         val strength = currentStrength
         val adj = adjustments
+        val bokeh = bokehSnapshot()
         if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
             toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
             return
@@ -1475,7 +1560,7 @@ class MainActivity : AppCompatActivity() {
                     val nd = dcpMatrix ?: raw.rgbCam ?: dngMatrix
                     val suffix = "_${index + 1}"
 
-                    exportDecoded(raw, meta, nd, opts, preset, strength, adj, suffix)
+                    exportDecoded(raw, meta, nd, opts, preset, strength, adj, bokeh, suffix)
                     ok++
                 } catch (t: Throwable) {
                     Log.w(TAG, "Batch export failed for $uri", t)

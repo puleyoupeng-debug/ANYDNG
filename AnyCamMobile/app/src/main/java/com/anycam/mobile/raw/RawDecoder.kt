@@ -35,11 +35,17 @@ class RawDecoder(private val context: Context) : Closeable {
      */
     fun importSaf(uri: Uri): File {
         val outFile = File(workDir, "input_${System.currentTimeMillis()}.dng")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(outFile).use { output ->
-                input.copyTo(output, bufferSize = 256 * 1024)
-            }
-        } ?: throw IllegalStateException("Cannot open URI: $uri")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output, bufferSize = 256 * 1024)
+                }
+            } ?: throw IllegalStateException("Cannot open URI: $uri")
+        } catch (t: Throwable) {
+            // Never leave a half-copied fragment behind if the copy fails midway.
+            runCatching { outFile.delete() }
+            throw t
+        }
         Log.i(TAG, "Imported SAF URI to ${outFile.absolutePath} (${outFile.length()} bytes)")
         return outFile
     }

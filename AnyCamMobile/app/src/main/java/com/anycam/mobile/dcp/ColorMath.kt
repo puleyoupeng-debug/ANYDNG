@@ -37,7 +37,28 @@ object ColorMath {
     val BRADFORD_INV: DoubleArray = matInverse(BRADFORD)
 
     // DNG CalibrationIlluminant code -> CCT (Kelvin). Matches color.py ILLUM_T.
+    // Codes 1..16 are the TIFF/EP illuminant values; 17..24 are the DNG extended set.
+    // Without the low codes a "Daylight" (1) profile was silently treated as Standard A
+    // (2856 K), a large white-balance error.
     val ILLUM_T: Map<Int, Double> = mapOf(
+        // TIFF/EP illuminants
+        1 to 5500.0,   // Daylight
+        2 to 4230.0,   // Fluorescent
+        3 to 2856.0,   // Tungsten
+        4 to 5500.0,   // Flash
+        5 to 5500.0,   // Fine weather
+        6 to 6500.0,   // Cloudy weather
+        7 to 7500.0,   // Shade
+        8 to 5000.0,   // Daylight fluorescent
+        9 to 6500.0,   // Day white fluorescent
+        10 to 2856.0,  // Standard light A
+        11 to 4874.0,  // Standard light B
+        12 to 6774.0,  // Standard light C
+        13 to 5503.0,  // D55
+        14 to 6504.0,  // D65
+        15 to 7504.0,  // D75
+        16 to 5003.0,  // D50
+        // DNG extended illuminants
         17 to 2856.0, 21 to 6504.0, 19 to 6774.0, 20 to 5503.0,
         23 to 5003.0, 24 to 3200.0, 18 to 4874.0, 22 to 7504.0,
     )

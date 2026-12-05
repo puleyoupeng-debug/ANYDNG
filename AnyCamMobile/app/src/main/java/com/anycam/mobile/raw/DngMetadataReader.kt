@@ -46,8 +46,19 @@ data class DngMetadata(
 class DngMetadataReader(file: File) : Closeable {
 
     private val channel = FileChannel.open(file.toPath(), java.nio.file.StandardOpenOption.READ)
-    private val buf: MappedByteBuffer = channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+    private val buf: MappedByteBuffer
     private lateinit var order: ByteOrder
+
+    init {
+        buf = try {
+            channel.map(FileChannel.MapMode.READ_ONLY, 0, channel.size())
+        } catch (t: Throwable) {
+            // Mapping can fail on truncated/unsupported files; close the channel so we
+            // never leak a file descriptor when construction aborts.
+            runCatching { channel.close() }
+            throw t
+        }
+    }
 
     private val TAG_IMAGE_WIDTH = 256
     private val TAG_IMAGE_LENGTH = 257

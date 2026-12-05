@@ -31,4 +31,6 @@
     <string name="sort_name">按名称</string>
     <string name="sort_category">按分类</string>
     <string name="drag_hint">长按可拖拽排序</string>
+    <string name="expand_styles">全部风格 ▲</string>
+    <string name="reset_default">重置默认</string>
 </resources>

@@ -197,7 +197,13 @@ object OppoEngine {
             sdr.setPixels(pixels, 0, width, 0, y, width, 1)
             if ((y and 1) == 1) emitGainRow(y / 2, 0, 1)
         }
-        if (height == 1) emitGainRow(0, 0, 0)
+        // Odd image height: the final row is never paired with a row below it, so emit
+        // its gain row on its own (averaging the row with itself) instead of leaving the
+        // bottom gain-map row uninitialised/black.
+        if ((height and 1) == 1) {
+            val buffer = (height - 1) and 1
+            emitGainRow(height / 2, buffer, buffer)
+        }
         return OppoUltraHdr(sdr, gainMap)
     }
 

@@ -193,7 +193,7 @@
                 android:background="@drawable/bg_look_chip"
                 android:paddingHorizontal="14dp"
                 android:paddingVertical="8dp"
-                android:text="全部风格 ▲"
+                android:text="@string/expand_styles"
                 android:textColor="@android:color/white"
                 android:textSize="13sp"
                 android:textStyle="bold"
@@ -512,7 +512,7 @@
                 android:background="@drawable/bg_tool_button"
                 android:paddingHorizontal="16dp"
                 android:paddingVertical="9dp"
-                android:text="重置默认"
+                android:text="@string/reset_default"
                 android:textColor="#FFD479"
                 android:textSize="13sp" />
         </LinearLayout>

@@ -350,9 +350,11 @@ object ColorEngine {
         adj: Adjustments = Adjustments(),
     ): Bitmap {
         val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val pixels = IntArray(width * height)
+        // One reusable row buffer instead of a full-frame IntArray keeps peak heap
+        // ~4*width*height bytes lower on 50MP exports.
+        val pixels = IntArray(width)
         renderNeutralRows16(rgb16, width, height, neutralDisplay, adj) { y, row ->
-            var p = y * width
+            var p = 0
             var j = 0
             while (j < row.size) {
                 val r = (row[j].toInt() and 0xFFFF) shr 8
@@ -361,8 +363,8 @@ object ColorEngine {
                 pixels[p++] = OPAQUE or (r shl 16) or (g shl 8) or b
                 j += 3
             }
+            out.setPixels(pixels, 0, width, 0, y, width, 1)
         }
-        out.setPixels(pixels, 0, width, 0, 0, width, height)
         return out
     }
 
@@ -554,9 +556,9 @@ object ColorEngine {
         adj: Adjustments = Adjustments(),
     ): Bitmap {
         val out = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        val pixels = IntArray(width * height)
+        val pixels = IntArray(width)
         renderStyledRows16(rgb16, width, height, neutralDisplay, preset, strength, adj) { y, row ->
-            var p = y * width
+            var p = 0
             var j = 0
             while (j < row.size) {
                 val r = (row[j].toInt() and 0xFFFF) shr 8
@@ -565,8 +567,8 @@ object ColorEngine {
                 pixels[p++] = OPAQUE or (r shl 16) or (g shl 8) or b
                 j += 3
             }
+            out.setPixels(pixels, 0, width, 0, y, width, 1)
         }
-        out.setPixels(pixels, 0, width, 0, 0, width, height)
         return out
     }
 
