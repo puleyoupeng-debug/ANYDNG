@@ -1171,6 +1171,11 @@ class MainActivity : AppCompatActivity() {
         var format = exportOptions.format
         var maxDim = exportOptions.maxDim
         var quality = exportOptions.jpegQuality
+        // OPPO-exclusive formats (Ultra HDR / HLG) only appear when an OPPO
+        // Master look is selected. Resolve the effective format up front so the
+        // quality-row visibility and format-chip selection stay consistent.
+        val isOppo = currentPreset.oppoLook != null
+        if (format.oppoOnly && !isOppo) format = ExportFormat.JPEG
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1187,9 +1192,9 @@ class MainActivity : AppCompatActivity() {
 
         root.addView(sectionLabel("分辨率"))
 
-        val resValues = listOf(0, 4096, 2048)
+        val resValues = listOf(0, 8192, 4096, 2048)
         val resRow = chipRow(
-            listOf("原尺寸", "4096", "2048"),
+            listOf("原尺寸", "8192", "4096", "2048"),
             resValues.indexOf(maxDim).coerceAtLeast(0),
         ) { i -> maxDim = resValues[i] }
         root.addView(resRow)
@@ -1232,11 +1237,23 @@ class MainActivity : AppCompatActivity() {
         qualityRow.addView(qualityValue, LinearLayout.LayoutParams(dp(36).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
         qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG || format == ExportFormat.HEIF) View.VISIBLE else View.GONE
 
+        // OPPO-exclusive formats (Ultra HDR / HLG) only appear when an OPPO
+        // Master look is selected; choosing them otherwise would fail on export.
+        val availableFormats = ExportFormat.values().filter { !it.oppoOnly || isOppo }
         val fmtRow = chipRow(
-            listOf("JPEG", "Ultra HDR", "HEIF 10bit", "PNG16", "HLG PNG", "TIFF16"),
-            format.ordinal,
+            availableFormats.map {
+                when (it) {
+                    ExportFormat.UHDR_JPEG -> "Ultra HDR"
+                    ExportFormat.HLG_PNG16 -> "HLG PNG"
+                    ExportFormat.HEIF -> "HEIF 10bit"
+                    ExportFormat.PNG16 -> "PNG16"
+                    ExportFormat.TIFF16 -> "TIFF16"
+                    else -> it.label
+                }
+            },
+            availableFormats.indexOf(format).coerceAtLeast(0),
         ) { i ->
-            format = ExportFormat.values()[i]
+            format = availableFormats[i]
             qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG || format == ExportFormat.HEIF) View.VISIBLE else View.GONE
         }
         root.addView(fmtRow)

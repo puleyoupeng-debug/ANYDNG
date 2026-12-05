@@ -27,12 +27,13 @@ enum class ExportFormat(
     val mime: String,
     val ext: String,
     val lossless: Boolean,
+    val oppoOnly: Boolean = false,
 ) {
     JPEG("JPEG", "image/jpeg", "jpg", false),
-    UHDR_JPEG("Ultra HDR JPEG", "image/jpeg", "jpg", false),
+    UHDR_JPEG("Ultra HDR JPEG", "image/jpeg", "jpg", false, oppoOnly = true),
     HEIF("HEIF 10bit", "image/heif", "heic", false),
     PNG16("PNG 16bit", "image/png", "png", true),
-    HLG_PNG16("HLG PNG 16bit", "image/png", "png", true),
+    HLG_PNG16("HLG PNG 16bit", "image/png", "png", true, oppoOnly = true),
     TIFF16("TIFF 16bit", "image/tiff", "tif", true),
 }
 

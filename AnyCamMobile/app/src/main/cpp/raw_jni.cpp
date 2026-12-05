@@ -117,6 +117,15 @@ static void downscaleRgb16(
     }
 }
 
+// Decoded intermediate pixel cap (RGB16 ≈ 6 bytes/px): dcraw_make_mem_image
+// cannot allocate more than this, so very large RAWs (100MP+ sensors,
+// medium-format, pixel-shift) won't OOM native memory. When exceeded we
+// decode at half resolution, cutting the allocation 4×.
+static const int64_t MAX_DECODE_PIXELS = 50000000;  // 50 MP ≈ 300 MB
+// "Original size" exports (maxDim == 0) are still capped to this edge length
+// so a single full-res export cannot double-allocate a multi-GB buffer.
+static const int SAFE_OUTPUT_MAX_DIM = 8192;
+
 static void computeTarget(int srcW, int srcH, int maxDim, int* dstW, int* dstH) {
     *dstW = srcW;
     *dstH = srcH;
@@ -230,6 +239,21 @@ static bool decodeWithLibRaw(
     makeOut = raw->imgdata.idata.make;
     modelOut = raw->imgdata.idata.model;
 
+    // Cap the demosaiced intermediate so very large RAWs do not OOM in
+    // dcraw_make_mem_image. Force half-resolution decode when the projected
+    // output exceeds the pixel budget; preview already uses half-size, so this
+    // mainly protects full-resolution exports of 100MP+ files.
+    const int64_t rawW = raw->imgdata.sizes.width;
+    const int64_t rawH = raw->imgdata.sizes.height;
+    int64_t outPix = rawW * rawH;
+    if (halfSize) outPix /= 4;
+    if (outPix > MAX_DECODE_PIXELS && !halfSize) {
+        halfSize = true;
+        p.half_size = 1;
+        LOGI("large RAW %lldx%lld: forcing half-size decode (> %lld px budget)",
+             (long long)rawW, (long long)rawH, (long long)MAX_DECODE_PIXELS);
+    }
+
     err = raw->unpack();
     if (err != LIBRAW_SUCCESS) {
         LOGI("libraw unpack failed: %s", libraw_strerror(err));
@@ -263,8 +287,15 @@ static bool decodeWithLibRaw(
     int srcW = (int)img->width;
     int srcH = (int)img->height;
 
+    // Honor maxDim == 0 ("original size") but cap to a safe edge length so
+    // huge files cannot allocate an unbounded output buffer.
+    int effMaxDim = maxDim;
+    if (effMaxDim == 0 && (srcW > SAFE_OUTPUT_MAX_DIM || srcH > SAFE_OUTPUT_MAX_DIM)) {
+        effMaxDim = SAFE_OUTPUT_MAX_DIM;
+        LOGI("capping original-size output to maxDim=%d (source %dx%d)", effMaxDim, srcW, srcH);
+    }
     int dstW, dstH;
-    computeTarget(srcW, srcH, maxDim, &dstW, &dstH);
+    computeTarget(srcW, srcH, effMaxDim, &dstW, &dstH);
     float autoGain = computeAutoGain(src, srcW, srcH);
     downscaleRgb16(src, srcW, srcH, out, dstW, dstH, autoGain);
 
