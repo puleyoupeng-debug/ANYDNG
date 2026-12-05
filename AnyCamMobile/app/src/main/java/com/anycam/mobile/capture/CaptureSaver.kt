@@ -53,7 +53,7 @@ object CaptureSaver {
         strength: Float,
         suffix: String = "",
     ): Uri {
-        val name = fileName(suffix, ExportFormat.JPEG)
+        val name = fileName(suffix, ExportFormat.JPEG, preset.name)
         val tempJpeg = File(context.cacheDir, "export_${System.currentTimeMillis()}.jpg")
         try {
             tempJpeg.outputStream().use { out ->
@@ -131,7 +131,7 @@ object CaptureSaver {
                 exif.saveAttributes()
             }
             val encoded = UltraHdrJpeg.encodeJpegs(tempPrimary.readBytes(), tempGainMap.readBytes())
-            val uri = insertEntry(context, fileName(suffix, ExportFormat.UHDR_JPEG), ExportFormat.UHDR_JPEG.mime)
+            val uri = insertEntry(context, fileName(suffix, ExportFormat.UHDR_JPEG, preset.name), ExportFormat.UHDR_JPEG.mime)
             try {
                 context.contentResolver.openOutputStream(uri)?.use { it.write(encoded) }
                     ?: throw IllegalStateException("Cannot open output stream for $uri")
@@ -163,7 +163,7 @@ object CaptureSaver {
         render: (RowSink) -> Unit,
     ): Uri {
         require(format.lossless) { "Not a lossless 16-bit format: $format" }
-        val name = fileName(suffix, format)
+        val name = fileName(suffix, format, preset.name)
         val uri = insertEntry(context, name, format.mime)
         val os = context.contentResolver.openOutputStream(uri)
             ?: throw IllegalStateException("Cannot open output stream for $uri")
@@ -186,9 +186,17 @@ object CaptureSaver {
         return uri
     }
 
-    private fun fileName(suffix: String, format: ExportFormat): String {
+    private fun fileName(suffix: String, format: ExportFormat, lookName: String): String {
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        return "AnyCam_${stamp}${suffix}.${format.ext}"
+        // Include the applied style in the visible filename, e.g.
+        // AnyCam_20261205_163000_OPPO_X9U.jpg. Whitespace and filesystem-reserved
+        // characters are collapsed to "_" so the name stays portable.
+        val safeLook = lookName
+            .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
+            .trim('_')
+            .take(40)
+        val lookPart = if (safeLook.isNotEmpty()) "_$safeLook" else ""
+        return "AnyCam_${stamp}${lookPart}${suffix}.${format.ext}"
     }
 
     private fun insertEntry(context: Context, name: String, mime: String): Uri {
