@@ -268,10 +268,10 @@ object OppoEngine {
             look.copyCode(code)
             look.copyStyled(lut)
             for (c in 0 until 3) {
-                ccmSum[c] += ccm[c]
-                codeSum[c] += code[c]
-                lutSum[c] += lut[c]
-                sdrSum[c] += encoded[c]
+                ccmSum[c] += ccm[c].toDouble()
+                codeSum[c] += code[c].toDouble()
+                lutSum[c] += lut[c].toDouble()
+                sdrSum[c] += encoded[c].toDouble()
             }
         }
 
