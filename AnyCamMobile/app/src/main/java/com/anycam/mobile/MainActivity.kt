@@ -1810,11 +1810,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun showDiag() {
         if (diagLabel.isBlank()) return
-        AlertDialog.Builder(this)
+        val raw = currentRaw
+        val matrix = neutralDisplayMatrix
+        val preset = currentPreset
+        val strength = currentStrength
+        val adj = adjustments
+        val base = "色彩: $colorSourceLabel\n$diagLabel"
+        // The staged readout re-runs the OPPO pipeline, so only offer it when the current
+        // look actually goes through OPPO and compute it lazily when the label is tapped.
+        if (raw == null || preset.oppoLook == null || strength <= 0f) {
+            AlertDialog.Builder(this)
+                .setTitle("OPPO 白点诊断")
+                .setMessage(base)
+                .setPositiveButton("关闭", null)
+                .show()
+            return
+        }
+        val dialog = AlertDialog.Builder(this)
             .setTitle("OPPO 白点诊断")
-            .setMessage("色彩: $colorSourceLabel\n$diagLabel")
+            .setMessage("$base\n\nOPPO 分级计算中…")
             .setPositiveButton("关闭", null)
             .show()
+        ioScope.launch {
+            val staged = runCatching {
+                OppoEngine.diagnoseStages(
+                    raw.linearRgb, raw.width, raw.height, matrix,
+                    oppoParams(preset, strength.coerceIn(0f, 1f), adj),
+                )
+            }.getOrElse { "分级诊断失败: ${it.message}" }
+            withContext(Dispatchers.Main) {
+                if (raw === currentRaw && dialog.isShowing) {
+                    dialog.setMessage("$base\n\n$staged")
+                }
+            }
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
