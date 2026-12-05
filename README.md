@@ -25,13 +25,13 @@ AnyCam Mobile 是一款面向手机摄影爱好者的 RAW 后期处理应用，�
 
 ## 安装
 
-1. 下载 `AnyCamMobile-debug.apk`
+1. 从 [GitHub Releases](https://github.com/puleyoupeng-debug/ANYDNG/releases) 下载 `AnyCam-Mobile-1.3.6-debug.apk`（下载量由 GitHub 统计）
 2. 用文件管理器打开安装（需允许「安装未知来源应用」）
 
 或使用命令行：
 
 ```bash
-adb install AnyCamMobile-debug.apk
+adb install AnyCam-Mobile-1.3.6-debug.apk
 ```
 
 ## 从源码构建
