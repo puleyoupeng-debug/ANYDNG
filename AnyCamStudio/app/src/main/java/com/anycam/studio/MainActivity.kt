@@ -115,6 +115,9 @@ class MainActivity : AppCompatActivity() {
     @Volatile private var renderGeneration = 0
     @Volatile private var renderInFlight = false
     @Volatile private var renderPending = false
+    // Bumped on every open; lets a stale open (or a render from the previous photo)
+    // detect that it has been superseded and discard its result.
+    @Volatile private var openGeneration = 0
     private var renderJob: Job? = null
     private var thumbJob: Job? = null
     private var batchJob: Job? = null
@@ -862,6 +865,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openRawFile(uri: android.net.Uri) {
+        // A newer open supersedes any older one, and any in-flight slider render from the
+        // previous photo must not publish over the new image.
+        val openGen = ++openGeneration
+        ++renderGeneration
         setLoading(true, getString(R.string.loading_copying))
         binding.emptyState.visibility = View.GONE
 
@@ -943,6 +950,12 @@ class MainActivity : AppCompatActivity() {
 
                 // 6. Publish state on main thread.
                 withContext(Dispatchers.Main) {
+                    // Superseded by a newer open — drop this result instead of publishing it.
+                    if (openGen != openGeneration) {
+                        if (!neutral.isRecycled) neutral.recycle()
+                        if (styled !== neutral && !styled.isRecycled) styled.recycle()
+                        return@withContext
+                    }
                     // Release previous state
                     neutralBitmap?.recycle()
                     styledBitmap?.let { if (it !== neutralBitmap) it.recycle() }

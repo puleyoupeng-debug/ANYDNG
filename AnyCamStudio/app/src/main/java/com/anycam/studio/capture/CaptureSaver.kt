@@ -107,7 +107,9 @@ object CaptureSaver {
         val tempJpeg = File(context.cacheDir, "export_${System.currentTimeMillis()}.jpg")
         try {
             tempJpeg.outputStream().use { out ->
-                styledBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)
+                check(styledBitmap.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(1, 100), out)) {
+                    "JPEG encoding failed"
+                }
             }
 
             runCatching {
@@ -250,13 +252,13 @@ object CaptureSaver {
             }
             render(RowSink { _, row -> writer.writeRow(row) })
             writer.finish()
+            os.close()
+            finalizeEntry(context, uri)
         } catch (t: Throwable) {
             runCatching { os.close() }
             runCatching { context.contentResolver.delete(uri, null, null) }
             throw t
         }
-        os.close()
-        finalizeEntry(context, uri)
         return uri
     }
 

@@ -510,8 +510,18 @@ static bool decodeWithDcraw(
         return false;
     }
 
+    // Guard against a truncated/corrupt PPM: the full pixel payload must fit in the buffer,
+    // otherwise the fixed-size copy below reads past the end of ppmData (native crash).
+    const size_t srcPixels = (size_t)srcW * (size_t)srcH;
+    const size_t sampleCount = srcPixels * 3u;
+    const size_t needed = (size_t)dataOffset + sampleCount * 2u;
+    if (srcPixels / (size_t)srcW != (size_t)srcH || needed > ppmData.size()) {
+        LOGE("Truncated PPM: need %zu bytes, have %zu", needed, ppmData.size());
+        remove(ppmPath.c_str());
+        return false;
+    }
     // Convert big-endian PPM samples to host uint16.
-    std::vector<uint16_t> be((size_t)srcW * srcH * 3);
+    std::vector<uint16_t> be(sampleCount);
     const uint8_t* p = ppmData.data() + dataOffset;
     for (size_t i = 0; i < be.size(); i++) {
         be[i] = (uint16_t)((p[i * 2] << 8) | p[i * 2 + 1]);

@@ -116,8 +116,8 @@ object ColorEngine {
      */
     private class Vignette(width: Int, height: Int, amount: Float) {
         private val a = amount.coerceIn(-1f, 1f)
-        private val hw = (width - 1) * 0.5f
-        private val hh = (height - 1) * 0.5f
+        private val hw = ((width - 1) * 0.5f).takeIf { it > 0f } ?: 1f
+        private val hh = ((height - 1) * 0.5f).takeIf { it > 0f } ?: 1f
         private var lastY = -1
         private var ny2 = 0f
 
@@ -515,7 +515,9 @@ object ColorEngine {
                 // Film grain — per-pixel hash noise (no directional/periodic structure).
                 if (grainOn) {
                     val n = (hashNoise(x, y) % grainRange) - grainAmp
-                    val gn = (n * s).toInt()
+                    // Strength is applied once in the neutral mix below; scaling here too
+                    // would make grain amplitude fall off as s^2.
+                    val gn = n
                     ir = (ir + gn).coerceIn(0, 255)
                     ig = (ig + gn).coerceIn(0, 255)
                     ib = (ib + gn).coerceIn(0, 255)
