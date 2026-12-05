@@ -94,6 +94,13 @@ object ColorEngine {
         if (v <= 0.0030412825601275209f) v * 12.92f
         else v.coerceAtLeast(0f).pow(1f / 2.4f) * 1.0550107189475866f - 0.0550107189475866f
 
+    // 16-bit sRGB transfer tables: the OPPO render loop processes every pixel in
+    // Kotlin on the CPU, and nine pow() calls per pixel dominated its runtime.
+    // Inputs are 16-bit encoded values; outputs are 16-bit encoded too, so the
+    // tables are exact for this pipeline.
+    internal val srgbDecodeTable: FloatArray by lazy { FloatArray(65536) { srgbDecode(it / 65535f) } }
+    internal val srgbEncodeTable: FloatArray by lazy { FloatArray(65536) { srgbEncode(it / 65535f) } }
+
     // Fixed tone shaping applied to every render (preview, thumbnails, export)
     // to approximate the camera JPEG: deepen blacks and add micro-contrast so the
     // image no longer looks flat/hazy after the uniform auto-exposure lift.
@@ -412,14 +419,16 @@ object ColorEngine {
         val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val keep = adj.oppoWarmRetention.coerceIn(0f, 1f)
+        val dec = srgbDecodeTable
+        val enc = srgbEncodeTable
 
         val target = RowSink { y, row ->
             var at = y * width * 3
             var j = 0
             while (j < row.size) {
-                val sr = srgbDecode((row[j].toInt() and 0xFFFF) * INV_65535)
-                val sg = srgbDecode((row[j + 1].toInt() and 0xFFFF) * INV_65535)
-                val sb = srgbDecode((row[j + 2].toInt() and 0xFFFF) * INV_65535)
+                val sr = dec[row[j].toInt() and 0xFFFF]
+                val sg = dec[row[j + 1].toInt() and 0xFFFF]
+                val sb = dec[row[j + 2].toInt() and 0xFFFF]
                 val ys = 0.299f * sr + 0.587f * sg + 0.114f * sb
                 val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
                 val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
@@ -438,9 +447,9 @@ object ColorEngine {
                 val or = baseR + (sr - baseR) * keep
                 val og = baseG + (sg - baseG) * keep
                 val ob = baseB + (sb - baseB) * keep
-                row[j] = v16(srgbEncode(or))
-                row[j + 1] = v16(srgbEncode(og))
-                row[j + 2] = v16(srgbEncode(ob))
+                row[j] = (enc[(or.coerceIn(0f, 1f) * 65535f).toInt()] * 65535f).roundToInt().toShort()
+                row[j + 1] = (enc[(og.coerceIn(0f, 1f) * 65535f).toInt()] * 65535f).roundToInt().toShort()
+                row[j + 2] = (enc[(ob.coerceIn(0f, 1f) * 65535f).toInt()] * 65535f).roundToInt().toShort()
                 j += 3
                 at += 3
             }

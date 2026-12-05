@@ -2,7 +2,11 @@ package com.anycam.mobile.oppo
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.anycam.mobile.color.ColorEngine
 import com.anycam.mobile.color.RowSink
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.ln
@@ -33,6 +37,13 @@ data class OppoUltraHdr(val sdr: Bitmap, val gainMap: Bitmap)
 object OppoEngine {
     private const val ASSET_PATH = "oppo/oppo_master.bin"
     private const val INV_65535 = 1f / 65535f
+
+    /** Shared workers for the per-row OPPO SDR render; daemon threads never block exit. */
+    private val RENDER_POOL by lazy {
+        Executors.newFixedThreadPool(
+            Runtime.getRuntime().availableProcessors().coerceIn(1, 4),
+        ) { r -> Thread(r, "oppo-render").apply { isDaemon = true } }
+    }
 
     @Volatile
     private var master: OppoMaster? = null
@@ -67,21 +78,36 @@ object OppoEngine {
         val parsed = requireLoaded()
         validateInput(rgb16, width, height, neutralDisplay, params)
         val look = prepareLook(parsed, rgb16, width, height, neutralDisplay, params)
-        val small = buildSmallHlg(look, rgb16, width, height)
-        val sdr = SdrRenderer(look, buildAffineMap(small, parsed.tonecurve), width, height)
+        val affine = buildAffineMap(buildSmallHlg(look, rgb16, width, height), parsed.tonecurve)
         val row = ShortArray(width * 3)
-        val pixel = FloatArray(3)
-        for (y in 0 until height) {
-            var at = y * width * 3
-            var out = 0
-            for (x in 0 until width) {
-                sdr.renderPixel(rgb16, at, x, y, pixel, null, 0, null, 0)
-                row[out] = to16(pixel[0])
-                row[out + 1] = to16(pixel[1])
-                row[out + 2] = to16(pixel[2])
-                at += 3
-                out += 3
+        // The per-pixel pipeline is pure CPU work: split each row across big cores.
+        // Sink calls stay on this thread and in order, so stateful filters downstream
+        // (sharpen/vignette/tone) see the same sequential stream as before.
+        val workers = if (width.toLong() * height >= 250_000L) {
+            Runtime.getRuntime().availableProcessors().coerceIn(1, 4)
+        } else {
+            1
+        }
+        if (workers == 1) {
+            val sdr = SdrRenderer(look, affine, width, height)
+            for (y in 0 until height) {
+                sdr.renderSegment(rgb16, y, 0, width, width, row)
+                sink.onRow(y, row)
             }
+            return
+        }
+        val renderers = Array(workers) { SdrRenderer(look, affine, width, height) }
+        val futures = arrayOfNulls<Future<*>>(workers)
+        for (y in 0 until height) {
+            for (wi in 0 until workers) {
+                val x0 = width * wi / workers
+                val x1 = width * (wi + 1) / workers
+                val renderer = renderers[wi]
+                futures[wi] = RENDER_POOL.submit(Callable {
+                    renderer.renderSegment(rgb16, y, x0, x1, width, row)
+                })
+            }
+            for (f in futures) f!!.get()
             sink.onRow(y, row)
         }
     }
@@ -395,6 +421,16 @@ private class LookRenderer(
     /** Last CCM output, retained only so the yellow-cast diagnostic can read it. */
     private val ccmOut = FloatArray(3)
 
+    /** Per-thread scratch so parallel row workers can share this renderer. */
+    private class Scratch {
+        val code = FloatArray(3)
+        val styled = FloatArray(3)
+        val ccm = FloatArray(3)
+    }
+    private val scratch = object : ThreadLocal<Scratch>() {
+        override fun initialValue() = Scratch()
+    }
+
     // Dual-DCP bridge (upstream oppo.py): the source half is the supplied
     // camera->linear-sRGB calibration matrix [neutralDisplay] (already WB calibrated);
     // the target half is linear sRGB -> X9U camera raw, reconstructed from the bundled
@@ -500,6 +536,10 @@ private class LookRenderer(
     }
 
     fun frontAt(rgb16: ShortArray, at: Int) {
+        frontInto(rgb16, at, code, ccmOut)
+    }
+
+    private fun frontInto(rgb16: ShortArray, at: Int, codeOut: FloatArray, ccmOutArr: FloatArray) {
         val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
         val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
         val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
@@ -521,10 +561,10 @@ private class LookRenderer(
         val lr = ccm[0] * wr + ccm[1] * wg + ccm[2] * wb
         val lg = ccm[3] * wr + ccm[4] * wg + ccm[5] * wb
         val lb = ccm[6] * wr + ccm[7] * wg + ccm[8] * wb
-        ccmOut[0] = lr
-        ccmOut[1] = lg
-        ccmOut[2] = lb
-        encodeMain(lr, lg, lb)
+        ccmOutArr[0] = lr
+        ccmOutArr[1] = lg
+        ccmOutArr[2] = lb
+        encodeMain(lr, lg, lb, codeOut)
     }
 
     fun hlgAt(rgb16: ShortArray, at: Int, out: FloatArray) {
@@ -536,7 +576,17 @@ private class LookRenderer(
         out[2] = code[2] + (styled[2] - code[2]) * strength
     }
 
-    private fun encodeMain(r0: Float, g0: Float, b0: Float) {
+    /** Thread-safe [hlgAt] for the parallel row renderer (no shared mutable state). */
+    fun hlgAtFast(rgb16: ShortArray, at: Int, out: FloatArray) {
+        val s = scratch.get()
+        frontInto(rgb16, at, s.code, s.ccm)
+        sampleTrilinear(composed!!, OPPO_LMT_SIZE, s.code[0], s.code[1], s.code[2], s.styled)
+        out[0] = s.code[0] + (s.styled[0] - s.code[0]) * strength
+        out[1] = s.code[1] + (s.styled[1] - s.code[1]) * strength
+        out[2] = s.code[2] + (s.styled[2] - s.code[2]) * strength
+    }
+
+    private fun encodeMain(r0: Float, g0: Float, b0: Float, out: FloatArray) {
         val r = r0.coerceIn(0f, 1f)
         val g = g0.coerceIn(0f, 1f)
         val b = b0.coerceIn(0f, 1f)
@@ -544,9 +594,9 @@ private class LookRenderer(
         val oriG = master.builtin[(g * 65535f).toInt().coerceIn(0, 65535)]
         val oriB = master.builtin[(b * 65535f).toInt().coerceIn(0, 65535)]
         if (!luxBlend) {
-            code[0] = min(oriR, cap)
-            code[1] = min(oriG, cap)
-            code[2] = min(oriB, cap)
+            out[0] = min(oriR, cap)
+            out[1] = min(oriG, cap)
+            out[2] = min(oriB, cap)
             return
         }
         val mn = min(r, min(g, b))
@@ -560,9 +610,9 @@ private class LookRenderer(
         val g1 = master.builtin[(gray * 65535f).toInt().coerceIn(0, 65535)]
         val grayPow = gray.pow(1f / 2.2f).coerceIn(1e-9f, 1f)
         val ratio = g1 / grayPow
-        code[0] = luxChannel(r, oriR, spread, ratio)
-        code[1] = luxChannel(g, oriG, spread, ratio)
-        code[2] = luxChannel(b, oriB, spread, ratio)
+        out[0] = luxChannel(r, oriR, spread, ratio)
+        out[1] = luxChannel(g, oriG, spread, ratio)
+        out[2] = luxChannel(b, oriB, spread, ratio)
     }
 
     private fun luxChannel(v: Float, ori: Float, spread: Float, ratio: Float): Float {
@@ -874,6 +924,47 @@ private class SdrRenderer(
     private val hlg = FloatArray(3)
     private val p3 = FloatArray(3)
     private val srgb = FloatArray(3)
+    private val decoded = ColorEngine.srgbDecodeTable
+    private val encodedLut = ColorEngine.srgbEncodeTable
+
+    /** 16-bit sRGB EOTF (linear-light) via table — exact for 16-bit inputs. */
+    private fun decode16(v: Float): Float =
+        decoded[(v.coerceIn(0f, 1f) * 65535f).toInt()]
+
+    /** 16-bit sRGB OETF via table — the output is quantised to 16 bits anyway. */
+    private fun encode16(v: Float): Float =
+        encodedLut[(v.coerceIn(0f, 1f) * 65535f).toInt()]
+
+    private fun q16(v: Float): Short =
+        (v.coerceIn(0f, 1f) * 65535f).roundToInt().toShort()
+
+    /**
+     * Renders the [x0, x1) segment of row [y] into [out]. Uses [LookRenderer.hlgAtFast],
+     * so several segments of the same row can run concurrently on different cores.
+     */
+    fun renderSegment(
+        rgb16: ShortArray,
+        y: Int,
+        x0: Int,
+        x1: Int,
+        width: Int,
+        out: ShortArray,
+    ) {
+        var at = (y * width + x0) * 3
+        var o = x0 * 3
+        var x = x0
+        while (x < x1) {
+            look.hlgAtFast(rgb16, at, hlg)
+            applyAffine(hlg, p3, x, y)
+            p3ToSrgbLinear(decode16(p3[0]), decode16(p3[1]), decode16(p3[2]), srgb)
+            out[o] = q16(encode16(srgb[0].coerceAtMost(1f)))
+            out[o + 1] = q16(encode16(srgb[1].coerceAtMost(1f)))
+            out[o + 2] = q16(encode16(srgb[2].coerceAtMost(1f)))
+            at += 3
+            o += 3
+            x++
+        }
+    }
 
     fun renderPixel(
         rgb16: ShortArray,
@@ -888,14 +979,14 @@ private class SdrRenderer(
     ) {
         look.hlgAt(rgb16, at, hlg)
         applyAffine(hlg, p3, x, y)
-        val pr = srgbEotf(p3[0])
-        val pg = srgbEotf(p3[1])
-        val pb = srgbEotf(p3[2])
+        val pr = decode16(p3[0])
+        val pg = decode16(p3[1])
+        val pb = decode16(p3[2])
         p3ToSrgbLinear(pr, pg, pb, srgb)
         // Only the display base is clipped; gain-map denominators retain above-range linear light.
-        encoded[0] = srgbOetf(srgb[0].coerceAtMost(1f))
-        encoded[1] = srgbOetf(srgb[1].coerceAtMost(1f))
-        encoded[2] = srgbOetf(srgb[2].coerceAtMost(1f))
+        encoded[0] = encode16(srgb[0].coerceAtMost(1f))
+        encoded[1] = encode16(srgb[1].coerceAtMost(1f))
+        encoded[2] = encode16(srgb[2].coerceAtMost(1f))
         if (sdrLinear != null) {
             sdrLinear[sdrOffset] = srgb[0]
             sdrLinear[sdrOffset + 1] = srgb[1]
