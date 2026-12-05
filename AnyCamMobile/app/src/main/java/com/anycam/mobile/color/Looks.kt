@@ -309,6 +309,24 @@ object Looks {
         grain = 0.10f,
     )
 
+    // ---- OPPO Find X Ultra Master Mode (bin-driven engine in com.anycam.mobile.oppo) ----
+    // All art params stay at their neutral defaults; oppoLook selects the OPPO Master Mode pass.
+    val OPPO_X9U = LookPreset(
+        id = "oppo_x9u", name = "Find X9 Ultra 大师", category = "OPPO",
+        description = "Find X9 Ultra 大师模式：双光 CCM + ProProc 内置 gamma + LMT/HDR 全流程。",
+        oppoLook = "x9u",
+    )
+    val OPPO_X8U = LookPreset(
+        id = "oppo_x8u", name = "Find X8 Ultra 大师", category = "OPPO",
+        description = "Find X8 Ultra 大师模式：双色温 LMT 槽位映射。",
+        oppoLook = "x8u",
+    )
+    val OPPO_X7U = LookPreset(
+        id = "oppo_x7u", name = "Find X7 Ultra 大师", category = "OPPO",
+        description = "Find X7 Ultra 大师模式：单一主 LMT。",
+        oppoLook = "x7u",
+    )
+
     /** Ordered catalog shown in the picker. */
     val ALL: List<LookPreset> = listOf(
         NONE,
@@ -322,6 +340,8 @@ object Looks {
         M9, M9_MONO,
         M240_STANDARD, M240_VIVID, M240_NATURAL, M240_MONO,
         M10R_STANDARD, M10R_VIVID, M10R_MONO,
+        // OPPO Master Mode
+        OPPO_X9U, OPPO_X8U, OPPO_X7U,
     )
 
     /** Distinct category labels for the category tabs. */

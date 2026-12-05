@@ -24,6 +24,10 @@ object Lossless16 {
         private val out: OutputStream,
         private val width: Int,
         private val height: Int,
+        /** When non-null, emit a cICP chunk (ITU-T H.273 code points) right after IHDR. */
+        private val cicpPrimaries: Int? = null,
+        /** Transfer characteristics code point; only used when [cicpPrimaries] is non-null. */
+        private val cicpTransfer: Int = 0,
     ) : Writer {
 
         private val deflater = Deflater(Deflater.BEST_COMPRESSION)
@@ -43,6 +47,19 @@ object Lossless16 {
             ihdr[11] = 0        // filter
             ihdr[12] = 0        // interlace
             writeChunk("IHDR", ihdr)
+            // cICP chunk: colour_primaries, transfer_characteristics, matrix_coefficients=0,
+            // full_range_flag=0 (ITU-T H.273 / ISO/IEC 23001-17). HLG output passes (12, 18).
+            if (cicpPrimaries != null) {
+                writeChunk(
+                    "cICP",
+                    byteArrayOf(
+                        cicpPrimaries.toByte(),
+                        cicpTransfer.toByte(),
+                        0, // matrix coefficients: RGB
+                        0, // range flag
+                    ),
+                )
+            }
         }
 
         override fun writeRow(row: ShortArray) {

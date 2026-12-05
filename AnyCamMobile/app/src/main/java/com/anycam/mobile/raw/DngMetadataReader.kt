@@ -14,6 +14,7 @@ import java.nio.channels.FileChannel
  * - colorMatrix1/2:    XYZ -> cam_rgb (DNG tag 50721/50722)
  * - forwardMatrix1/2:  cam_rgb -> XYZ (DNG tag 50964/50965)
  * - asShotNeutral:     per-channel WB neutral (DNG tag 50728)
+ * - focalLength35mm:   35 mm-equiv focal length (EXIF tag 41989), for DoF scaling
  */
 data class DngMetadata(
     val width: Int,
@@ -28,6 +29,7 @@ data class DngMetadata(
     val asShotNeutral: FloatArray?,
     val calibrationIlluminant1: Int?,
     val calibrationIlluminant2: Int?,
+    val focalLength35mm: Int?,
 )
 
 /**
@@ -53,6 +55,8 @@ class DngMetadataReader(file: File) : Closeable {
     private val TAG_MODEL = 272
     private val TAG_ORIENTATION = 274
     private val TAG_SUB_IFD = 330
+    private val TAG_EXIF_IFD = 34665
+    private val TAG_FOCAL_LENGTH_35MM = 41989
     private val TAG_COLOR_MATRIX_1 = 50721
     private val TAG_COLOR_MATRIX_2 = 50722
     private val TAG_AS_SHOT_NEUTRAL = 50728

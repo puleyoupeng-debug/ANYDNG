@@ -34,6 +34,8 @@ data class LookPreset(
     val curveB: IntArray? = null,
     /** Film grain amount 0..1. */
     val grain: Float = 0f,
+    /** OPPO Master Mode look selector ("x9u" / "x8u" / "x7u"); null disables the OPPO engine pass. */
+    val oppoLook: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
