@@ -80,6 +80,15 @@ object ColorEngine {
 
     private fun v16(v: Float): Short = (v.coerceIn(0f, 1f) * 65535f).roundToInt().toShort()
 
+    /** sRGB transfer functions used by the OPPO output path (which is sRGB-encoded). */
+    private fun srgbDecode(v: Float): Float =
+        if (v <= 0.04045f) v / 12.92f
+        else ((v + 0.0550107189475866f) / 1.0550107189475866f).coerceAtLeast(0f).pow(2.4f)
+
+    private fun srgbEncode(v: Float): Float =
+        if (v <= 0.0030412825601275209f) v * 12.92f
+        else v.coerceAtLeast(0f).pow(1f / 2.4f) * 1.0550107189475866f - 0.0550107189475866f
+
     // Fixed tone shaping applied to every render (preview, thumbnails, export)
     // to approximate the camera JPEG: deepen blacks and add micro-contrast so the
     // image no longer looks flat/hazy after the uniform auto-exposure lift.
@@ -386,16 +395,53 @@ object ColorEngine {
         val filter = spatialFilterOrNull(width, adj, sink)
         val vig = if (adj.vignette != 0f) Vignette(width, height, adj.vignette) else null
         val reshape = adj.shadows != 0f || adj.highlights != 0f || vig != null
+
+        // OPPO contributes tone/contrast, not colour: re-apply the source (neutral)
+        // chromaticity at OPPO's luminance. The LMT LUT otherwise suppresses blue in
+        // midtones, which turned skin and warm subjects visibly yellow.
+        val m = neutralDisplay ?: IDENTITY3
+        val m0 = m[0]; val m1 = m[1]; val m2 = m[2]
+        val m3 = m[3]; val m4 = m[4]; val m5 = m[5]
+        val m6 = m[6]; val m7 = m[7]; val m8 = m[8]
+        val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
+        val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
+
         val target = RowSink { y, row ->
+            var at = y * width * 3
+            var j = 0
+            while (j < row.size) {
+                val ys = 0.299f * srgbDecode((row[j].toInt() and 0xFFFF) * INV_65535) +
+                    0.587f * srgbDecode((row[j + 1].toInt() and 0xFFFF) * INV_65535) +
+                    0.114f * srgbDecode((row[j + 2].toInt() and 0xFFFF) * INV_65535)
+                val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
+                val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
+                val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
+                val nr = (m0 * r + m1 * g + m2 * b) * tR
+                val ng = (m3 * r + m4 * g + m5 * b) * gain
+                val nb = (m6 * r + m7 * g + m8 * b) * tB
+                val yn = 0.299f * nr + 0.587f * ng + 0.114f * nb
+                // Scale the neutral chromaticity to OPPO's luminance. Avoid amplifying
+                // near-black camera colour noise; fall back to a neutral grey.
+                val k = if (yn > 1e-5f && ys > 0f) (ys / yn).coerceIn(0f, 4f) else 0f
+                val or = if (k > 0f) nr * k else ys
+                val og = if (k > 0f) ng * k else ys
+                val ob = if (k > 0f) nb * k else ys
+                row[j] = v16(srgbEncode(or))
+                row[j + 1] = v16(srgbEncode(og))
+                row[j + 2] = v16(srgbEncode(ob))
+                j += 3
+                at += 3
+            }
             if (reshape) {
                 var x = 0
-                var j = 0
-                while (j < row.size) {
+                var q = 0
+                while (q < row.size) {
                     val vf = vig?.factor(x, y) ?: 1f
-                    row[j] = v16(tone((row[j].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
-                    row[j + 1] = v16(tone((row[j + 1].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
-                    row[j + 2] = v16(tone((row[j + 2].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
-                    j += 3
+                    row[q] = v16(tone((row[q].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
+                    row[q + 1] = v16(tone((row[q + 1].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
+                    row[q + 2] = v16(tone((row[q + 2].toInt() and 0xFFFF) * INV_65535, adj.shadows, adj.highlights) * vf)
+                    q += 3
                     x++
                 }
             }
