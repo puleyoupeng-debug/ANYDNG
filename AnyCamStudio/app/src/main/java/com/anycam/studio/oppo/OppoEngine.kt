@@ -275,9 +275,12 @@ private class LookRenderer(
     private val code = FloatArray(3)
     private val styled = FloatArray(3)
 
-    // Source half only: the supplied camera->linear-sRGB calibration matrix
-    // [neutralDisplay] (already WB calibrated). The asset ccm/LUT are calibrated
-    // for linear-sRGB input, so no further colour-space rotation is applied.
+    // The render input (rgb16) is camera RGB, already white-balanced by the decoder.
+    // The asset ccm is OPPO's sensor-domain colour-correction matrix and expects that
+    // camera-domain input directly. Applying the camera->linear-sRGB [neutralDisplay]
+    // matrix first would double-correct an already-saturated signal, over-boosting
+    // saturation and rotating hues (blue sky -> cyan, greens -> yellow). So the source
+    // half here is intentionally the identity.
     private val m0: Float
     private val m1: Float
     private val m2: Float
@@ -293,7 +296,8 @@ private class LookRenderer(
     private val ccm: FloatArray
 
     init {
-        val m = neutralDisplay ?: IDENTITY
+        // neutralDisplay is intentionally not applied here; see the m0 comment above.
+        val m = IDENTITY
         m0 = m[0]; m1 = m[1]; m2 = m[2]
         m3 = m[3]; m4 = m[4]; m5 = m[5]
         m6 = m[6]; m7 = m[7]; m8 = m[8]
@@ -343,12 +347,12 @@ private class LookRenderer(
         val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
         val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
         val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
-        // Source half: supplied camera -> linear sRGB (already WB calibrated).
+        // Source half: camera RGB (already WB calibrated) feeds the camera-domain ccm.
         val nr = m0 * r + m1 * g + m2 * b
         val ng = m3 * r + m4 * g + m5 * b
         val nb = m6 * r + m7 * g + m8 * b
-        // Exposure and the temperature trim are applied in linear sRGB before the
-        // asset ccm, which expects linear-sRGB input.
+        // Exposure and the temperature trim are applied in camera space before the
+        // asset ccm, which expects camera-domain input.
         val er = nr * exposure * gainR
         val eg = ng * exposure
         val eb = nb * exposure * gainB

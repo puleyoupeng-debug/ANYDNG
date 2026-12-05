@@ -71,7 +71,7 @@
   <div class="card">
     <div class="k">本版更新（v1.3.0）</div>
     <ul>
-      <li><b>修复 OPPO 风格严重偏色</b>：OPPO Master 引擎前端不再把线性 sRGB 旋转到 X9U 相机 raw 再喂给 <code>ccm</code>，改回线性 sRGB 直接输入，修复红/蓝等饱和色偏色（红偏橙、蓝偏紫、天空发青），中性色保持不变</li>
+      <li><b>修复 OPPO 风格偏黄/偏青</b>：<code>ccm</code> 现直接作用于相机 RGB（解码器已完成白平衡），不再先做一次相机→sRGB 变换再套 <code>ccm</code>，避免二次校色造成的过饱和与色相旋转（天空发青、绿植发黄）；白点保持中性</li>
       <li><b>开屏首页免责声明</b>：Mobile 与 Studio 首页增加个人学习用途与版权/效果免责说明</li>
       <li><b>OPPO Master 引擎</b>：大师影调渲染，保留 <code>p3ToSrgbLinear</code>、<code>layerScale</code> 两处修复</li>
       <li><b>景深虚化</b>：深度信息驱动的背景虚化</li>
