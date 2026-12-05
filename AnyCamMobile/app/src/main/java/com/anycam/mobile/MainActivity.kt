@@ -450,6 +450,15 @@ class MainActivity : AppCompatActivity() {
         addOppoSlider(oppo, "饱和度") { v -> adjustments = adjustments.copy(oppoSaturation = v); scheduleRender() }
         addOppoSlider(oppo, "冷暖") { v -> adjustments = adjustments.copy(oppoWarmth = v); scheduleRender() }
         addOppoSlider(oppo, "青品") { v -> adjustments = adjustments.copy(oppoTint = v); scheduleRender() }
+        val warmRow = advancedSliderRow("暖调", 100, 0, 0, "%") { progress ->
+            adjustments = adjustments.copy(oppoWarmRetention = progress / 100f)
+            scheduleRender()
+        }
+        oppo.addView(warmRow.first)
+        advancedResetters += {
+            warmRow.third.progress = 0
+            warmRow.second.text = "0%"
+        }
         oppoLmtButton = Button(this).apply {
             setOnClickListener {
                 showChoices(this, listOf("自动") + (0..5).map { "LMT $it" }) { i ->
@@ -553,6 +562,7 @@ class MainActivity : AppCompatActivity() {
         max: Int,
         initial: Int,
         displayOffset: Int = 0,
+        suffix: String = "",
         onChange: (Int) -> Unit,
     ): Triple<LinearLayout, TextView, SeekBar> {
         val row = LinearLayout(this).apply {
@@ -575,7 +585,7 @@ class MainActivity : AppCompatActivity() {
             setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                     if (!fromUser) return
-                    value.text = "${progress + displayOffset}"
+                    value.text = "${progress + displayOffset}$suffix"
                     onChange(progress)
                     refreshBokehUi()
                 }
@@ -585,7 +595,7 @@ class MainActivity : AppCompatActivity() {
         }
         row.addView(bar, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(value, LinearLayout.LayoutParams(dp(64).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
-        value.text = "${initial + displayOffset}"
+        value.text = "${initial + displayOffset}$suffix"
         return Triple(row, value, bar)
     }
 

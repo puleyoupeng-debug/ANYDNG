@@ -33,6 +33,11 @@ data class Adjustments(
     val oppoWarmth: Float = 0f,
     val oppoTint: Float = 0f,
     val oppoLux: Float = 200f,
+    /**
+     * How much of the OPPO style's own colour (0..1) is kept. 0 restores the source
+     * colour (no cast); 1 is the untouched OPPO rendering.
+     */
+    val oppoWarmRetention: Float = 0f,
     /** Scene CCT (Kelvin) read from the DNG's as-shot WB; not user-editable. */
     val oppoSceneCct: Float = 5500f,
 )
@@ -406,14 +411,16 @@ object ColorEngine {
         val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
         val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
+        val keep = adj.oppoWarmRetention.coerceIn(0f, 1f)
 
         val target = RowSink { y, row ->
             var at = y * width * 3
             var j = 0
             while (j < row.size) {
-                val ys = 0.299f * srgbDecode((row[j].toInt() and 0xFFFF) * INV_65535) +
-                    0.587f * srgbDecode((row[j + 1].toInt() and 0xFFFF) * INV_65535) +
-                    0.114f * srgbDecode((row[j + 2].toInt() and 0xFFFF) * INV_65535)
+                val sr = srgbDecode((row[j].toInt() and 0xFFFF) * INV_65535)
+                val sg = srgbDecode((row[j + 1].toInt() and 0xFFFF) * INV_65535)
+                val sb = srgbDecode((row[j + 2].toInt() and 0xFFFF) * INV_65535)
+                val ys = 0.299f * sr + 0.587f * sg + 0.114f * sb
                 val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
                 val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
                 val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
@@ -424,9 +431,13 @@ object ColorEngine {
                 // Scale the neutral chromaticity to OPPO's luminance. Avoid amplifying
                 // near-black camera colour noise; fall back to a neutral grey.
                 val k = if (yn > 1e-5f && ys > 0f) (ys / yn).coerceIn(0f, 4f) else 0f
-                val or = if (k > 0f) nr * k else ys
-                val og = if (k > 0f) ng * k else ys
-                val ob = if (k > 0f) nb * k else ys
+                val baseR = if (k > 0f) nr * k else ys
+                val baseG = if (k > 0f) ng * k else ys
+                val baseB = if (k > 0f) nb * k else ys
+                // Blend back toward the untouched OPPO colour as the user raises 暖调.
+                val or = baseR + (sr - baseR) * keep
+                val og = baseG + (sg - baseG) * keep
+                val ob = baseB + (sb - baseB) * keep
                 row[j] = v16(srgbEncode(or))
                 row[j + 1] = v16(srgbEncode(og))
                 row[j + 2] = v16(srgbEncode(ob))
