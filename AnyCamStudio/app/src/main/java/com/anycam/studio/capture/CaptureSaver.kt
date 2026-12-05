@@ -30,10 +30,10 @@ enum class ExportFormat(
     val oppoOnly: Boolean = false,
 ) {
     JPEG("JPEG", "image/jpeg", "jpg", false),
-    UHDR_JPEG("Ultra HDR JPEG", "image/jpeg", "jpg", false, oppoOnly = true),
+    UHDR_JPEG("Ultra HDR JPEG", "image/jpeg", "jpg", false),
     HEIF("HEIF 10bit", "image/heif", "heic", false),
     PNG16("PNG 16bit", "image/png", "png", true),
-    HLG_PNG16("HLG PNG 16bit", "image/png", "png", true, oppoOnly = true),
+    HLG_PNG16("HLG PNG 16bit", "image/png", "png", true),
     TIFF16("TIFF 16bit", "image/tiff", "tif", true),
 }
 

@@ -1171,9 +1171,10 @@ class MainActivity : AppCompatActivity() {
         var format = exportOptions.format
         var maxDim = exportOptions.maxDim
         var quality = exportOptions.jpegQuality
-        // OPPO-exclusive formats (Ultra HDR / HLG) only appear when an OPPO
-        // Master look is selected. Resolve the effective format up front so the
-        // quality-row visibility and format-chip selection stay consistent.
+        // HDR formats (Ultra HDR / HLG) are available for every look; an OPPO
+        // Master look still uses the higher-quality OPPO render path. Resolve
+        // the effective format up front so the quality-row visibility and
+        // format-chip selection stay consistent.
         val isOppo = currentPreset.oppoLook != null
         if (format.oppoOnly && !isOppo) format = ExportFormat.JPEG
 
@@ -1237,8 +1238,8 @@ class MainActivity : AppCompatActivity() {
         qualityRow.addView(qualityValue, LinearLayout.LayoutParams(dp(36).toInt(), ViewGroup.LayoutParams.WRAP_CONTENT))
         qualityRow.visibility = if (format == ExportFormat.JPEG || format == ExportFormat.UHDR_JPEG || format == ExportFormat.HEIF) View.VISIBLE else View.GONE
 
-        // OPPO-exclusive formats (Ultra HDR / HLG) only appear when an OPPO
-        // Master look is selected; choosing them otherwise would fail on export.
+        // HDR formats (Ultra HDR / HLG) are offered for every look; the oppoOnly
+        // gate is kept for any future OPPO-exclusive format.
         val availableFormats = ExportFormat.values().filter { !it.oppoOnly || isOppo }
         val fmtRow = chipRow(
             availableFormats.map {
@@ -1345,10 +1346,6 @@ class MainActivity : AppCompatActivity() {
         val strength = currentStrength
         val adj = adjustments
         val nd = neutralDisplayMatrix
-        if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
-            toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
-            return
-        }
 
         binding.saveButton.isEnabled = false
         setLoading(true, "正在导出…")
@@ -1433,29 +1430,46 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             ExportFormat.UHDR_JPEG -> {
-                require(preset.oppoLook != null) { "Ultra HDR 需要 OPPO 大师风格" }
-                val images = OppoEngine.renderUltraHdr(
-                    rgb, raw.width, raw.height, neutralDisplay, oppoParams(preset, strength, adj),
-                )
+                val sdr: Bitmap
+                val gainMap: Bitmap
+                if (preset.oppoLook != null) {
+                    val images = OppoEngine.renderUltraHdr(
+                        rgb, raw.width, raw.height, neutralDisplay, oppoParams(preset, strength, adj),
+                    )
+                    sdr = images.sdr
+                    gainMap = images.gainMap
+                } else {
+                    val images = ColorEngine.renderUltraHdr(
+                        rgb, raw.width, raw.height, neutralDisplay, preset, strength, adj,
+                    )
+                    sdr = images.sdr
+                    gainMap = images.gainMap
+                }
                 try {
                     CaptureSaver.saveUltraHdr(
-                        this, images.sdr, images.gainMap, opts.jpegQuality,
+                        this, sdr, gainMap, opts.jpegQuality,
                         meta, preset, strength, suffix,
                     )
                 } finally {
-                    images.sdr.recycle()
-                    if (images.gainMap !== images.sdr) images.gainMap.recycle()
+                    sdr.recycle()
+                    if (gainMap !== sdr) gainMap.recycle()
                 }
             }
             ExportFormat.HLG_PNG16 -> {
-                require(preset.oppoLook != null) { "HLG 需要 OPPO 大师风格" }
                 CaptureSaver.saveLossless16(
                     this, raw.width, raw.height, opts.format, meta, preset, strength, suffix,
                 ) { sink ->
-                    OppoEngine.renderHlgRows16(
-                        rgb, raw.width, raw.height, neutralDisplay,
-                        oppoParams(preset, strength, adj), sink,
-                    )
+                    if (preset.oppoLook != null) {
+                        OppoEngine.renderHlgRows16(
+                            rgb, raw.width, raw.height, neutralDisplay,
+                            oppoParams(preset, strength, adj), sink,
+                        )
+                    } else {
+                        ColorEngine.renderHlgRows16(
+                            rgb, raw.width, raw.height, neutralDisplay,
+                            preset, strength, adj, sink,
+                        )
+                    }
                 }
             }
             else -> CaptureSaver.saveLossless16(
@@ -1479,10 +1493,6 @@ class MainActivity : AppCompatActivity() {
         val preset = currentPreset
         val strength = currentStrength
         val adj = adjustments
-        if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
-            toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
-            return
-        }
 
         batchJob?.cancel()
         batchJob = ioScope.launch {

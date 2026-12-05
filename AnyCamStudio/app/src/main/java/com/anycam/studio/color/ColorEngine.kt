@@ -3,9 +3,11 @@ package com.anycam.studio.color
 import android.graphics.Bitmap
 import com.anycam.studio.oppo.OppoEngine
 import com.anycam.studio.oppo.OppoParams
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
  * Global basic adjustments layered on top of the neutral render.
@@ -45,6 +47,9 @@ data class Adjustments(
 fun interface RowSink {
     fun onRow(y: Int, row: ShortArray)
 }
+
+/** Ultra HDR render output: the SDR base image and its half-resolution gain map. */
+data class UltraHdrResult(val sdr: Bitmap, val gainMap: Bitmap)
 
 /**
  * Colour engine for RAW linear RGB16 input.
@@ -604,6 +609,210 @@ object ColorEngine {
         out.setPixels(pixels, 0, width, 0, 0, width, height)
         return out
     }
+
+    // ---------------- HDR export (generic, non-OPPO) ----------------
+
+    /**
+     * Ultra HDR for the generic pipeline: the SDR base is the exact same render
+     * the user sees (renderStyled), and the half-resolution RGB gain map is
+     * computed from the unclipped scene linear against that SDR base, so
+     * highlights tone-mapped away in SDR are recoverable on an HDR display.
+     */
+    fun renderUltraHdr(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        preset: LookPreset,
+        strength: Float,
+        adj: Adjustments = Adjustments(),
+    ): UltraHdrResult {
+        val sdr = renderStyled(rgb16, width, height, neutralDisplay, preset, strength, adj)
+        val gainMap = renderGainMap(rgb16, width, height, neutralDisplay, adj, sdr)
+        return UltraHdrResult(sdr, gainMap)
+    }
+
+    /**
+     * Streams Display P3 HLG RGB16 rows (cICP primaries=12, transfer=18) for the
+     * generic pipeline. Scene linear (after exposure / WB) is kept unclipped so
+     * highlights above SDR white retain HDR headroom; SDR white is normalised to
+     * ~75% HLG signal. The display-space artistic look is carried into HDR by
+     * applying its colour matrix in linear light.
+     *
+     * Note: adj.studioLocalHdr is intentionally not applied here — it is an SDR
+     * display-space highlight compressor and would discard the HDR headroom this
+     * path is trying to preserve.
+     */
+    fun renderHlgRows16(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        preset: LookPreset,
+        strength: Float,
+        adj: Adjustments,
+        sink: RowSink,
+    ) {
+        val s = strength.coerceIn(0f, 1f)
+        val useStyle = preset.id != "none" && s > 0f
+        val k = if (useStyle) buildLookKernel(preset) else IDENTITY3
+        val k0 = k[0]; val k1 = k[1]; val k2 = k[2]
+        val k3 = k[3]; val k4 = k[4]; val k5 = k[5]
+        val k6 = k[6]; val k7 = k[7]; val k8 = k[8]
+
+        val m = neutralDisplay ?: IDENTITY3
+        val m0 = m[0]; val m1 = m[1]; val m2 = m[2]
+        val m3 = m[3]; val m4 = m[4]; val m5 = m[5]
+        val m6 = m[6]; val m7 = m[7]; val m8 = m[8]
+
+        val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
+        val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
+
+        val row = ShortArray(width * 3)
+        var i = 0
+        for (y in 0 until height) {
+            var j = 0
+            for (x in 0 until width) {
+                val r = (rgb16[i].toInt() and 0xFFFF) * INV_65535
+                val g = (rgb16[i + 1].toInt() and 0xFFFF) * INV_65535
+                val b = (rgb16[i + 2].toInt() and 0xFFFF) * INV_65535
+                i += 3
+
+                var lr = (m0 * r + m1 * g + m2 * b) * tR
+                var lg = (m3 * r + m4 * g + m5 * b) * gain
+                var lb = (m6 * r + m7 * g + m8 * b) * tB
+                if (useStyle) {
+                    val nr = lr; val ng = lg; val nb = lb
+                    lr = k0 * nr + k1 * ng + k2 * nb
+                    lg = k3 * nr + k4 * ng + k5 * nb
+                    lb = k6 * nr + k7 * ng + k8 * nb
+                }
+                // linear sRGB -> linear Display P3, then HLG OETF.
+                val pr = SRGB_TO_P3[0] * lr + SRGB_TO_P3[1] * lg + SRGB_TO_P3[2] * lb
+                val pg = SRGB_TO_P3[3] * lr + SRGB_TO_P3[4] * lg + SRGB_TO_P3[5] * lb
+                val pb = SRGB_TO_P3[6] * lr + SRGB_TO_P3[7] * lg + SRGB_TO_P3[8] * lb
+                row[j] = v16(hlgOetf(pr * HLG_SDR_WHITE_SCALE))
+                row[j + 1] = v16(hlgOetf(pg * HLG_SDR_WHITE_SCALE))
+                row[j + 2] = v16(hlgOetf(pb * HLG_SDR_WHITE_SCALE))
+                j += 3
+            }
+            sink.onRow(y, row)
+        }
+    }
+
+    private fun renderGainMap(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        adj: Adjustments,
+        sdr: Bitmap,
+    ): Bitmap {
+        val gainWidth = maxOf(1, width / 2)
+        val gainHeight = maxOf(1, height / 2)
+        val gainMap = Bitmap.createBitmap(gainWidth, gainHeight, Bitmap.Config.ARGB_8888)
+
+        val m = neutralDisplay ?: IDENTITY3
+        val m0 = m[0]; val m1 = m[1]; val m2 = m[2]
+        val m3 = m[3]; val m4 = m[4]; val m5 = m[5]
+        val m6 = m[6]; val m7 = m[7]; val m8 = m[8]
+        val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
+        val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
+
+        val packedGain = IntArray(gainWidth)
+        val sdrPixels = IntArray(width)
+        // Only two rows are retained; each gain-map value uses a 2x2 linear-light average.
+        val hdrRows = Array(2) { FloatArray(width * 3) }
+        val sdrRows = Array(2) { FloatArray(width * 3) }
+
+        fun emitGainRow(gy: Int, first: Int, second: Int) {
+            val topHdr = hdrRows[first]; val botHdr = hdrRows[second]
+            val topSdr = sdrRows[first]; val botSdr = sdrRows[second]
+            for (gx in 0 until gainWidth) {
+                val x0 = gx * 2
+                val x1 = minOf(x0 + 1, width - 1)
+                val a0 = x0 * 3; val a1 = x1 * 3
+                var r = 0; var g = 0; var b = 0
+                for (c in 0 until 3) {
+                    val hdrAvg = 0.25f * (
+                        topHdr[a0 + c] + topHdr[a1 + c] + botHdr[a0 + c] + botHdr[a1 + c]
+                        )
+                    val sdrAvg = 0.25f * (
+                        topSdr[a0 + c] + topSdr[a1 + c] + botSdr[a0 + c] + botSdr[a1 + c]
+                        )
+                    val v8 = (ultraHdrGain(hdrAvg, sdrAvg) * 255f).roundToInt()
+                    when (c) { 0 -> r = v8; 1 -> g = v8; else -> b = v8 }
+                }
+                packedGain[gx] = OPAQUE or (r shl 16) or (g shl 8) or b
+            }
+            gainMap.setPixels(packedGain, 0, gainWidth, 0, gy, gainWidth, 1)
+        }
+
+        for (y in 0 until height) {
+            val buffer = y and 1
+            val hdrRow = hdrRows[buffer]
+            val sdrRow = sdrRows[buffer]
+            sdr.getPixels(sdrPixels, 0, width, 0, y, width, 1)
+            var at = 0
+            for (x in 0 until width) {
+                val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
+                val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
+                val b = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
+                at += 3
+                val o = x * 3
+                hdrRow[o] = (m0 * r + m1 * g + m2 * b) * tR
+                hdrRow[o + 1] = (m3 * r + m4 * g + m5 * b) * gain
+                hdrRow[o + 2] = (m6 * r + m7 * g + m8 * b) * tB
+                val px = sdrPixels[x]
+                sdrRow[o] = srgbEotf(((px shr 16) and 0xFF) / 255f)
+                sdrRow[o + 1] = srgbEotf(((px shr 8) and 0xFF) / 255f)
+                sdrRow[o + 2] = srgbEotf((px and 0xFF) / 255f)
+            }
+            if ((y and 1) == 1) emitGainRow(y / 2, 0, 1)
+        }
+        if (height == 1) emitGainRow(0, 0, 0)
+        return gainMap
+    }
+
+    /**
+     * Ultra HDR gain-map value: log5(hdrLin / sdrLin), clamped to [0, 1].
+     * Mirrors OppoEngine.renderUltraHdr so the shared encoder's gainMapMax=log2(5)
+     * is interpreted identically across OPPO and generic renders.
+     */
+    internal fun ultraHdrGain(hdrLin: Float, sdrLin: Float): Float {
+        val ratio = hdrLin / max(sdrLin, 1e-6f)
+        return (ln(max(ratio, 1e-6f)) / LN_5).toFloat().coerceIn(0f, 1f)
+    }
+
+    private fun srgbEotf(v: Float): Float = if (v <= 0.04045f) {
+        v / 12.92f
+    } else {
+        ((v + 0.0550107189475866f) / 1.0550107189475866f).pow(2.4f).coerceAtLeast(0f)
+    }
+
+    private fun hlgOetf(l: Float): Float {
+        val lc = l.coerceIn(0f, 1f)
+        return if (lc <= 1f / 12f) {
+            sqrt(3f * lc)
+        } else {
+            (HLG_A * ln((12f * lc - HLG_B).toDouble()) + HLG_C).toFloat()
+        }.coerceIn(0f, 1f)
+    }
+
+    private const val HLG_A = 0.17883277f
+    private const val HLG_B = 0.28466892f
+    private const val HLG_C = 0.55991073f
+    /** Maps linear SDR white (1.0) to ~75% HLG signal, leaving highlight headroom to full scale. */
+    private const val HLG_SDR_WHITE_SCALE = 0.265f
+    private val LN_5 = ln(5.0)
+    /** Linear sRGB (D65) -> linear Display P3, so the HLG PNG's cICP primaries=12 tag is accurate. */
+    private val SRGB_TO_P3 = floatArrayOf(
+        1.3437235f, -0.2807666f, -0.0629570f,
+        -0.0814777f, 1.2318578f, -0.1503801f,
+        0.0269465f, -0.1533813f, 1.1264348f,
+    )
 
     /**
      * Integer hash producing a well-distributed non-negative value.
