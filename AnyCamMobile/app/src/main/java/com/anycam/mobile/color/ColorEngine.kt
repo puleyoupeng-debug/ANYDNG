@@ -33,6 +33,8 @@ data class Adjustments(
     val oppoWarmth: Float = 0f,
     val oppoTint: Float = 0f,
     val oppoLux: Float = 200f,
+    /** Scene CCT (Kelvin) read from the DNG's as-shot WB; not user-editable. */
+    val oppoSceneCct: Float = 5500f,
 )
 
 /** Receives one row of interleaved RGB16 (display space) at a time. */
@@ -412,6 +414,7 @@ object ColorEngine {
                 exposure = adj.exposure,
                 temperature = adj.temperature,
                 strength = strength,
+                cct = adj.oppoSceneCct,
             ),
             target,
         )

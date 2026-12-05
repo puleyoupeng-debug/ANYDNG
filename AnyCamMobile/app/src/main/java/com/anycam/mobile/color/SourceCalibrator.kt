@@ -1,5 +1,6 @@
 package com.anycam.mobile.color
 
+import com.anycam.mobile.dcp.ColorMath
 import com.anycam.mobile.raw.DngMetadata
 import kotlin.math.abs
 
@@ -101,6 +102,47 @@ object SourceCalibrator {
     fun buildNeutralDisplayMatrix(meta: DngMetadata): FloatArray? {
         val calib = buildCalibrationMatrix(meta) ?: return null
         return matMul(PROPHOTO_TO_SRGB_LINEAR, calib)
+    }
+
+    /**
+     * Estimates the scene white point (CCT in Kelvin) from the DNG's as-shot white balance.
+     *
+     * `AsShotNeutral` is the camera-space neutral; multiplying it by the ForwardMatrix
+     * (cam→XYZ D50) gives the scene white in XYZ. We adapt D50→D65, then read the
+     * correlated colour temperature. Callers use this to pick the right OPPO CCM
+     * trigger region instead of assuming a fixed 5500 K.
+     *
+     * @return finite CCT in [1500, 15000] K, or null when the file has no usable WB.
+     */
+    fun sceneCct(meta: DngMetadata): Float? {
+        val n = meta.asShotNeutral ?: return null
+        if (n.size < 3 || n.any { !it.isFinite() || it <= 0f }) return null
+        val xyzD50: DoubleArray = run {
+            val fm = meta.forwardMatrix1
+            if (fm != null && fm.size == 9) {
+                DoubleArray(3) { r ->
+                    fm[r * 3].toDouble() * n[0] +
+                        fm[r * 3 + 1].toDouble() * n[1] +
+                        fm[r * 3 + 2].toDouble() * n[2]
+                }
+            } else {
+                // ColorMatrix is XYZ→camera, so invert it to get camera→XYZ.
+                val cm = meta.colorMatrix1 ?: return null
+                val inv = invert3x3(cm) ?: return null
+                DoubleArray(3) { r ->
+                    inv[r * 3].toDouble() * n[0] +
+                        inv[r * 3 + 1].toDouble() * n[1] +
+                        inv[r * 3 + 2].toDouble() * n[2]
+                }
+            }
+        }
+        if (xyzD50.any { !it.isFinite() } || xyzD50[0] <= 0.0 || xyzD50[1] <= 0.0 || xyzD50[2] <= 0.0) {
+            return null
+        }
+        val cat = ColorMath.catBradford(ColorMath.XYZ_D50, ColorMath.XYZ_D65)
+        val xyzD65 = ColorMath.matVec(cat, xyzD50)
+        val cct = ColorMath.cctAndDuv(xyzD65).first
+        return if (cct.isFinite() && cct in 1500.0..15000.0) cct.toFloat() else null
     }
 
     // ---- Matrix helpers (row-major 3x3) ----

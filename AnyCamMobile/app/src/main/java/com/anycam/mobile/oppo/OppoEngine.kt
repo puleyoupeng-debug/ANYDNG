@@ -24,6 +24,8 @@ data class OppoParams(
     val exposure: Float = 0f,
     val temperature: Float = 0f,
     val strength: Float = 1f,
+    /** Scene CCT (Kelvin) from the DNG as-shot white balance; 5500 when unknown. */
+    val cct: Float = 5500f,
 )
 
 data class OppoUltraHdr(val sdr: Bitmap, val gainMap: Bitmap)
@@ -231,6 +233,7 @@ object OppoEngine {
         require(params.lux.isFinite() && params.exposure.isFinite() && params.temperature.isFinite())
         require(params.tone.isFinite() && params.saturation.isFinite())
         require(params.warmth.isFinite() && params.tint.isFinite() && params.strength.isFinite())
+        require(params.cct.isFinite() && params.cct > 0f) { "OPPO scene CCT must be positive" }
         require(params.lmt == -1 || params.lmt in 0..5) { "OPPO lmt must be -1 (auto) or 0..5" }
     }
 
@@ -347,9 +350,11 @@ private class LookRenderer(
         m6 = m[6]; m7 = m[7]; m8 = m[8]
         exposure = 2.0.pow((params.exposure - X9U_BASELINE_EV).toDouble()).toFloat()
         require(exposure.isFinite()) { "OPPO exposure is too large" }
-        // No DNG scene-CCT input is present in this API. Use nominal 5500 K and let the
-        // basic temperature control trim the CCT region in addition to its WB gain.
-        val cct = (5500f / (1f + 0.5f * params.temperature).coerceAtLeast(0.2f))
+        // Scene CCT comes from the DNG as-shot white balance (see SourceCalibrator.sceneCct).
+        // The basic temperature control trims it in addition to its WB gain. Falls back to
+        // 5500 K when the file carries no usable white-balance metadata.
+        val baseCct = if (params.cct.isFinite() && params.cct > 0f) params.cct else 5500f
+        val cct = (baseCct / (1f + 0.5f * params.temperature).coerceAtLeast(0.2f))
             .coerceIn(1000f, 12000f)
         ccm = master.interpolateCcm(params.lux, cct)
         // Target half: linear sRGB (D65) -> X9U camera raw at the scene CCT.

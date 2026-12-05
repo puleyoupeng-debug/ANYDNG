@@ -627,7 +627,8 @@ class MainActivity : AppCompatActivity() {
 
     /** Reset all adjustment sliders to their neutral positions. */
     private fun resetAdjustments(updateStrengthToo: Boolean) {
-        adjustments = Adjustments()
+        // Keep the file-derived OPPO scene CCT; only user sliders are reset.
+        adjustments = Adjustments(oppoSceneCct = adjustments.oppoSceneCct)
         binding.exposureBar.progress = 100
         binding.exposureValue.text = "0.0 EV"
         binding.highlightsBar.progress = 100
@@ -920,6 +921,13 @@ class MainActivity : AppCompatActivity() {
                     DngMetadataReader(cachedFile).use { it.read() }
                 }.getOrNull()
 
+                // Scene CCT from the file's as-shot WB drives OPPO's CCM region and
+                // X9U target-matrix selection; fall back to 5500 K when unavailable.
+                val sceneCct = meta?.let { SourceCalibrator.sceneCct(it) } ?: 5500f
+                withContext(Dispatchers.Main) {
+                    adjustments = adjustments.copy(oppoSceneCct = sceneCct)
+                }
+
                 // 3. Decode RAW (the slow part).
                 withContext(Dispatchers.Main) {
                     setLoading(true, getString(R.string.loading_decoding))
@@ -1113,7 +1121,8 @@ class MainActivity : AppCompatActivity() {
         val looks = loadLookOrder()
         // Thumbnails always render at neutral adjustments so a style preview is
         // never tinted by the user's last exposure/highlight/etc. tweak.
-        val adj = Adjustments()
+        // Thumbnails should use the same file-derived CCT as the live preview.
+        val adj = Adjustments(oppoSceneCct = adjustments.oppoSceneCct)
 
         thumbJob = ioScope.launch {
             for (look in looks) {
@@ -1442,6 +1451,7 @@ class MainActivity : AppCompatActivity() {
         exposure = adj.exposure,
         temperature = adj.temperature,
         strength = strength,
+        cct = adj.oppoSceneCct,
     )
 
     /** Shared full-resolution export path for single and batch renders. */
@@ -1559,8 +1569,12 @@ class MainActivity : AppCompatActivity() {
                     } else null
                     val nd = dcpMatrix ?: raw.rgbCam ?: dngMatrix
                     val suffix = "_${index + 1}"
+                    // Per-file scene CCT: each DNG in the batch may be shot warm/cool.
+                    val fileAdj = adj.copy(
+                        oppoSceneCct = meta?.let { SourceCalibrator.sceneCct(it) } ?: 5500f,
+                    )
 
-                    exportDecoded(raw, meta, nd, opts, preset, strength, adj, bokeh, suffix)
+                    exportDecoded(raw, meta, nd, opts, preset, strength, fileAdj, bokeh, suffix)
                     ok++
                 } catch (t: Throwable) {
                     Log.w(TAG, "Batch export failed for $uri", t)
