@@ -52,6 +52,63 @@ object OppoEngine {
     }
 
     /**
+     * Temporary diagnostic: reports the per-stage mean colour (CCM output, builtin code,
+     * LUT output, final SDR) for the supplied pixel indices, so a yellow cast can be
+     * bisected on the real device. Runs the same pipeline as the actual render.
+     */
+    fun debugStages(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        params: OppoParams,
+        indices: IntArray,
+    ): String {
+        val parsed = requireLoaded()
+        validateInput(rgb16, width, height, neutralDisplay, params)
+        val look = prepareLook(parsed, rgb16, width, height, neutralDisplay, params)
+        val small = buildSmallHlg(look, rgb16, width, height)
+        val sdr = SdrRenderer(look, buildAffineMap(small, parsed.tonecurve), width, height)
+        val ccmA = FloatArray(3); val codeA = FloatArray(3)
+        val hlgA = FloatArray(3); val encA = FloatArray(3)
+        var ccmR = 0f; var ccmG = 0f; var ccmB = 0f
+        var coR = 0f; var coG = 0f; var coB = 0f
+        var hgR = 0f; var hgG = 0f; var hgB = 0f
+        var enR = 0f; var enG = 0f; var enB = 0f
+        val n = indices.size.coerceAtLeast(1)
+        for (idx in indices) {
+            val at = idx * 3
+            val x = idx % width
+            val y = idx / width
+            look.frontAt(rgb16, at)
+            look.copyCcm(ccmA)
+            look.copyCode(codeA)
+            look.hlgAt(rgb16, at, hlgA)
+            sdr.renderPixel(rgb16, at, x, y, encA, null, 0, null, 0)
+            ccmR += ccmA[0]; ccmG += ccmA[1]; ccmB += ccmA[2]
+            coR += codeA[0]; coG += codeA[1]; coB += codeA[2]
+            hgR += hlgA[0]; hgG += hlgA[1]; hgB += hlgA[2]
+            enR += encA[0]; enG += encA[1]; enB += encA[2]
+        }
+        val f = { v: Float -> "%.3f".format(v) }
+        val ccmM = look.diagCcm()
+        return buildString {
+            append("gainR=").append(f(look.diagGainR()))
+            append(" gainB=").append(f(look.diagGainB())).append('\n')
+            append("ccm=").append(f(ccmM[0])).append('/').append(f(ccmM[4]))
+                .append('/').append(f(ccmM[8])).append('\n')
+            append("ccmOut=").append(f(ccmR / n)).append('/').append(f(ccmG / n))
+                .append('/').append(f(ccmB / n)).append('\n')
+            append("code=").append(f(coR / n)).append('/').append(f(coG / n))
+                .append('/').append(f(coB / n)).append('\n')
+            append("hlg=").append(f(hgR / n)).append('/').append(f(hgG / n))
+                .append('/').append(f(hgB / n)).append('\n')
+            append("final=").append(f(enR / n)).append('/').append(f(enG / n))
+                .append('/').append(f(enB / n))
+        }
+    }
+
+    /**
      * Streams sRGB-encoded RGB16 rows for the existing Android Bitmap/JPEG pipeline.
      * Internally the look is Display P3 HLG; the local-affine SDR result is converted
      * from linear Display P3 to sRGB before its final sRGB OETF encoding.
@@ -314,6 +371,8 @@ private class LookRenderer(
     private val luxBlend = params.lux > master.luxThreshold
     private val code = FloatArray(3)
     private val styled = FloatArray(3)
+    /** Temporary diagnostic: the CCM output before the builtin 1D LUT. */
+    private val ccmOut = FloatArray(3)
 
     // Dual-DCP bridge (upstream oppo.py): the source half is the supplied
     // camera->linear-sRGB calibration matrix [neutralDisplay] (already WB calibrated);
@@ -427,8 +486,16 @@ private class LookRenderer(
         val lr = ccm[0] * wr + ccm[1] * wg + ccm[2] * wb
         val lg = ccm[3] * wr + ccm[4] * wg + ccm[5] * wb
         val lb = ccm[6] * wr + ccm[7] * wg + ccm[8] * wb
+        ccmOut[0] = lr; ccmOut[1] = lg; ccmOut[2] = lb
         encodeMain(lr, lg, lb)
     }
+
+    /** Temporary diagnostic accessors (removed once the yellow-cast root cause is fixed). */
+    fun copyCcm(out: FloatArray) { out[0] = ccmOut[0]; out[1] = ccmOut[1]; out[2] = ccmOut[2] }
+    fun diagGainR(): Float = gainR
+    fun diagGainB(): Float = gainB
+    fun diagCcm(): FloatArray = ccm
+    fun composedLut(): FloatArray? = composed
 
     fun hlgAt(rgb16: ShortArray, at: Int, out: FloatArray) {
         frontAt(rgb16, at)
