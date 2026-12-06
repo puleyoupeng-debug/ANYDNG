@@ -109,11 +109,21 @@ class HueSatMap(
         return floatArrayOf(r + m, g + m, b + m)
     }
 
-    private fun gammaDecode(v: Float): Float =
-        if (srgbEncoded) maxOf(0f, v).pow(1f / 2.2f) else v
+    /** Linear -> sRGB encoding used by ProfileHueSatMapEncoding=1 (extended smoothly above 1). */
+    private fun gammaDecode(v: Float): Float {
+        if (!srgbEncoded) return v
+        val c = maxOf(0f, v)
+        return if (c <= 0.0031308f) c * 12.92f
+        else 1.055f * c.coerceAtLeast(1e-9f).pow(1f / 2.4f) - 0.055f
+    }
 
-    private fun gammaEncode(v: Float): Float =
-        if (srgbEncoded) maxOf(0f, v).pow(2.2f) else v
+    /** sRGB -> linear inverse of [gammaDecode]. */
+    private fun gammaEncode(v: Float): Float {
+        if (!srgbEncoded) return v
+        val c = maxOf(0f, v)
+        return if (c <= 0.04045f) c / 12.92f
+        else ((c + 0.055f) / 1.055f).coerceAtLeast(1e-9f).pow(2.4f)
+    }
 
     /** Forward HueSatMap on linear ProPhoto RGB (in-place semantics: returns a new array). */
     fun forward(rgb: FloatArray): FloatArray {
@@ -189,9 +199,12 @@ class HueSatMap(
      * fixed-point iterations (the upstream `inverse="iterate"` fallback).
      */
     fun inverse(rgb: FloatArray, invTable: FloatArray?): FloatArray {
-        val c0 = maxOf(0f, rgb[0])
-        val c1 = maxOf(0f, rgb[1])
-        val c2 = maxOf(0f, rgb[2])
+        // Latest upstream fix: an sRGB-encoded HSM inverse must enter HSV in the
+        // encoded domain and return to linear afterwards; treating it as gamma 2.2
+        // shifts both hue/saturation and highlights.
+        val c0 = gammaDecode(rgb[0])
+        val c1 = gammaDecode(rgb[1])
+        val c2 = gammaDecode(rgb[2])
         val hsv = rgbToHsv(c0, c1, c2)
         val h1 = hsv[0]; val s1 = hsv[1]; val v1 = hsv[2]
         val m = FloatArray(3)
@@ -214,7 +227,9 @@ class HueSatMap(
             s = (s1 / maxOf(m[1], 1e-4f)).coerceIn(0f, 1f)
         }
         lookupInto(h, s, m)
-        return hsvToRgb(h, s, v1 / maxOf(m[2], 1e-4f))
+        val out = hsvToRgb(h, s, v1 / maxOf(m[2], 1e-4f))
+        if (srgbEncoded) for (i in 0..2) out[i] = gammaEncode(out[i])
+        return out
     }
 
     private fun lookupInvInto(invTable: FloatArray, h: Float, s: Float, out: FloatArray) {

@@ -36,6 +36,10 @@ data class LookPreset(
     val grain: Float = 0f,
     /** OPPO Master LMT family: x9u / x8u / x7u; null uses the generic look pipeline. */
     val oppoLook: String? = null,
+    /** Hasselblad X2D HNCS look: standard / saturated / extra_contrast / ... . */
+    val x2dLook: String? = null,
+    /** FotuFilm stock id; selects its baked spectral-development 3D LUT. */
+    val filmId: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
