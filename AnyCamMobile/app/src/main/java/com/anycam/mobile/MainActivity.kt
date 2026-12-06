@@ -42,6 +42,7 @@ import com.anycam.mobile.bokeh.BokehOptions
 import com.anycam.mobile.bokeh.DepthMap
 import com.anycam.mobile.oppo.OppoEngine
 import com.anycam.mobile.oppo.OppoParams
+import com.anycam.mobile.x2d.X2dEngine
 import com.anycam.mobile.color.Adjustments
 import com.anycam.mobile.color.ColorEngine
 import com.anycam.mobile.color.DcpProfiles
@@ -206,6 +207,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ColorEngine.initialize(applicationContext)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -221,6 +223,7 @@ class MainActivity : AppCompatActivity() {
         // OPPO style switch does not pay the load cost on the render path.
         ioScope.launch {
             runCatching { OppoEngine.load(this@MainActivity) }
+            runCatching { X2dEngine.load(this@MainActivity) }
         }
     }
 
@@ -654,7 +657,10 @@ class MainActivity : AppCompatActivity() {
     /** Reset all adjustment sliders to their neutral positions. */
     private fun resetAdjustments(updateStrengthToo: Boolean) {
         // Keep the file-derived OPPO scene CCT; only user sliders are reset.
-        adjustments = Adjustments(oppoSceneCct = adjustments.oppoSceneCct)
+        adjustments = Adjustments(
+            oppoSceneCct = adjustments.oppoSceneCct,
+            sceneBaselineEv = adjustments.sceneBaselineEv,
+        )
         binding.exposureBar.progress = 100
         binding.exposureValue.text = "0.0 EV"
         binding.highlightsBar.progress = 100
@@ -951,7 +957,10 @@ class MainActivity : AppCompatActivity() {
                 // X9U target-matrix selection; fall back to 5500 K when unavailable.
                 val sceneCct = meta?.let { SourceCalibrator.sceneCct(it) } ?: 5500f
                 withContext(Dispatchers.Main) {
-                    adjustments = adjustments.copy(oppoSceneCct = sceneCct)
+                    adjustments = adjustments.copy(
+                        oppoSceneCct = sceneCct,
+                        sceneBaselineEv = meta?.baselineExposure ?: 0f,
+                    )
                 }
 
                 // 3. Decode RAW (the slow part).
@@ -1148,7 +1157,10 @@ class MainActivity : AppCompatActivity() {
         // Thumbnails always render at neutral adjustments so a style preview is
         // never tinted by the user's last exposure/highlight/etc. tweak.
         // Thumbnails should use the same file-derived CCT as the live preview.
-        val adj = Adjustments(oppoSceneCct = adjustments.oppoSceneCct)
+        val adj = Adjustments(
+            oppoSceneCct = adjustments.oppoSceneCct,
+            sceneBaselineEv = adjustments.sceneBaselineEv,
+        )
 
         thumbJob = ioScope.launch {
             // Render the whole strip in parallel; thumbnails are small, so this mostly
@@ -1482,8 +1494,14 @@ class MainActivity : AppCompatActivity() {
         val adj = adjustments
         val nd = neutralDisplayMatrix
         val bokeh = bokehSnapshot()
-        if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
-            toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
+        if (opts.format == ExportFormat.UHDR_JPEG && preset.oppoLook == null) {
+            toast("Ultra HDR 需要使用 OPPO 大师风格")
+            return
+        }
+        if (opts.format == ExportFormat.HLG_PNG16 &&
+            preset.oppoLook == null && preset.x2dLook == null
+        ) {
+            toast("HLG 需要使用 OPPO 大师或哈苏 X2D 风格")
             return
         }
 
@@ -1527,7 +1545,7 @@ class MainActivity : AppCompatActivity() {
         warmth = adj.oppoWarmth,
         tint = adj.oppoTint,
         lux = adj.oppoLux,
-        exposure = adj.exposure,
+        exposure = adj.exposure + adj.sceneBaselineEv,
         temperature = adj.temperature,
         strength = strength,
         cct = adj.oppoSceneCct,
@@ -1576,14 +1594,25 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             ExportFormat.HLG_PNG16 -> {
-                require(preset.oppoLook != null) { "HLG 需要 OPPO 大师风格" }
+                require(preset.oppoLook != null || preset.x2dLook != null) {
+                    "HLG 需要使用 OPPO 大师或哈苏 X2D 风格"
+                }
                 CaptureSaver.saveLossless16(
                     this, raw.width, raw.height, opts.format, meta, preset, strength, suffix,
                 ) { sink ->
-                    OppoEngine.renderHlgRows16(
-                        rgb, raw.width, raw.height, neutralDisplay,
-                        oppoParams(preset, strength, adj), sink,
-                    )
+                    if (preset.oppoLook != null) {
+                        OppoEngine.renderHlgRows16(
+                            rgb, raw.width, raw.height, neutralDisplay,
+                            oppoParams(preset, strength, adj), sink,
+                        )
+                    } else {
+                        X2dEngine.load(this)
+                        X2dEngine.renderHlgRows16(
+                            rgb, raw.width, raw.height,
+                            ColorEngine.adjustedSourceMatrix(neutralDisplay, adj),
+                            preset.x2dLook!!, adj.oppoSceneCct, strength, sink,
+                        )
+                    }
                 }
             }
             else -> CaptureSaver.saveLossless16(
@@ -1612,8 +1641,14 @@ class MainActivity : AppCompatActivity() {
         val strength = currentStrength
         val adj = adjustments
         val bokeh = bokehSnapshot()
-        if ((opts.format == ExportFormat.UHDR_JPEG || opts.format == ExportFormat.HLG_PNG16) && preset.oppoLook == null) {
-            toast("Ultra HDR / HLG 需要使用 OPPO 大师风格")
+        if (opts.format == ExportFormat.UHDR_JPEG && preset.oppoLook == null) {
+            toast("Ultra HDR 需要使用 OPPO 大师风格")
+            return
+        }
+        if (opts.format == ExportFormat.HLG_PNG16 &&
+            preset.oppoLook == null && preset.x2dLook == null
+        ) {
+            toast("HLG 需要使用 OPPO 大师或哈苏 X2D 风格")
             return
         }
 
@@ -1651,6 +1686,7 @@ class MainActivity : AppCompatActivity() {
                     // Per-file scene CCT: each DNG in the batch may be shot warm/cool.
                     val fileAdj = adj.copy(
                         oppoSceneCct = meta?.let { SourceCalibrator.sceneCct(it) } ?: 5500f,
+                        sceneBaselineEv = meta?.baselineExposure ?: 0f,
                     )
 
                     exportDecoded(raw, meta, nd, opts, preset, strength, fileAdj, bokeh, suffix)

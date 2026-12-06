@@ -1,0 +1,15 @@
+FotuFilm color data and derived LUTs
+====================================
+
+Source: AnyCam (https://github.com/benbaobaoshigemi/AnyCam), assets/film/fotufilm.bin
+and assets/film/catalog.json.
+
+The film engine and the bundled FotuFilm data are distributed by the upstream
+project under Apache-2.0 (engine) and CC BY-SA 4.0 (film data and derived
+assets). The 33^3 LUT files in luts/ are generated from the upstream default
+print chain with PreparedFilm(FilmOptions(film=<id>)) and are therefore
+derivative works of that data, shared under the same CC BY-SA 4.0 terms.
+
+The LUTs bake the default exposure/developer/print response only. Interactive
+push/pull, expiry, filtration, reciprocity and bleach-bypass parameters of the
+desktop engine are not part of these files.

@@ -326,11 +326,46 @@ object Looks {
         oppoLook = "x7u",
     )
 
+    // ---- Hasselblad X2D II 100C HNCS (v1.4.0) ----
+    val X2D_STANDARD = LookPreset(
+        id = "x2d_standard", name = "X2D 标准", category = "哈苏 X2D",
+        description = "HNCS 标准影调，Phocus 色彩映射。",
+        x2dLook = "standard",
+    )
+    val X2D_SATURATED = LookPreset(
+        id = "x2d_saturated", name = "X2D 鲜艳", category = "哈苏 X2D",
+        description = "HNCS 鲜艳模式，饱和度提升。",
+        x2dLook = "saturated",
+    )
+    val X2D_EXTRA_CONTRAST = LookPreset(
+        id = "x2d_extra_contrast", name = "X2D 高反差", category = "哈苏 X2D",
+        description = "HNCS 高反差模式，强化中间调对比。",
+        x2dLook = "extra_contrast",
+    )
+    val X2D_LIGHTEN = LookPreset(
+        id = "x2d_lighten", name = "X2D 提亮", category = "哈苏 X2D",
+        description = "HNCS 提亮模式，专属 gradation 曲线。",
+        x2dLook = "lighten",
+    )
+    val X2D_OLD_STANDARD = LookPreset(
+        id = "x2d_old_standard", name = "X2D 经典标准", category = "哈苏 X2D",
+        description = "早期 HNCS 标准影调，柔和高光。",
+        x2dLook = "old_standard",
+    )
+    val X2D_REPRODUCTION = LookPreset(
+        id = "x2d_reproduction", name = "X2D 翻拍", category = "哈苏 X2D",
+        description = "HNCS 翻拍模式，保留原稿层次。",
+        x2dLook = "reproduction",
+    )
+
     /** Ordered catalog shown in the picker. */
     val ALL: List<LookPreset> = listOf(
         NONE,
         // OPPO Master Mode
         OPPO_X9U, OPPO_X8U, OPPO_X7U,
+        // Hasselblad X2D HNCS
+        X2D_STANDARD, X2D_SATURATED, X2D_EXTRA_CONTRAST,
+        X2D_LIGHTEN, X2D_OLD_STANDARD, X2D_REPRODUCTION,
         // Fuji — all 20 X100VI film simulations
         FUJI_PROVIA, FUJI_VELVIA, FUJI_CLASSIC_CHROME, FUJI_ASTIA,
         FUJI_ETERNA, FUJI_CLASSIC_NEG,
@@ -341,7 +376,7 @@ object Looks {
         M9, M9_MONO,
         M240_STANDARD, M240_VIVID, M240_NATURAL, M240_MONO,
         M10R_STANDARD, M10R_VIVID, M10R_MONO,
-    )
+    ) + FilmLooks.ALL
 
     /** Distinct category labels for the category tabs. */
     val CATEGORIES: List<String> = ALL.map { it.category }.distinct()
