@@ -12,8 +12,8 @@ android {
         applicationId = "com.anycam.mobile"
         minSdk = 28
         targetSdk = 34
-        versionCode = 136
-        versionName = "1.3.6"
+        versionCode = 140
+        versionName = "1.4.0"
 
         externalNativeBuild {
             cmake {

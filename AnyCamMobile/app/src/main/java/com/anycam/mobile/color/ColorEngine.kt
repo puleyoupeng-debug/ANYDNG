@@ -1,8 +1,11 @@
 package com.anycam.mobile.color
 
+import android.content.Context
 import android.graphics.Bitmap
+import com.anycam.mobile.film.FilmEngine
 import com.anycam.mobile.oppo.OppoEngine
 import com.anycam.mobile.oppo.OppoParams
+import com.anycam.mobile.x2d.X2dEngine
 import java.util.concurrent.Callable
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -57,6 +60,8 @@ data class Adjustments(
     val oppoWarmRetention: Float = 0.8f,
     /** Scene CCT (Kelvin) read from the DNG's as-shot WB; not user-editable. */
     val oppoSceneCct: Float = 5500f,
+    /** DNG BaselineExposure, shared by every engine's scene-exposure mapping. */
+    val sceneBaselineEv: Float = 0f,
 )
 
 /** Receives one row of interleaved RGB16 (display space) at a time. */
@@ -83,6 +88,30 @@ fun interface RowSink {
  * without allocating a full second image buffer.
  */
 object ColorEngine {
+
+    @Volatile
+    private var appContext: Context? = null
+
+    /** Supplies the assets needed by the X2D and FotuFilm engines. */
+    fun initialize(context: Context) {
+        appContext = context.applicationContext
+    }
+
+    private fun requireContext(): Context =
+        appContext ?: throw IllegalStateException("ColorEngine.initialize() must be called first")
+
+    /** Source matrix with user exposure/WB folded in; shared by SDR and HLG asset engines. */
+    internal fun adjustedSourceMatrix(neutralDisplay: FloatArray?, adj: Adjustments): FloatArray {
+        val gain = 2.0.pow((adj.exposure + adj.sceneBaselineEv).toDouble()).toFloat()
+        val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
+        val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
+        val b = neutralDisplay ?: IDENTITY3
+        return floatArrayOf(
+            b[0] * tR, b[1] * tR, b[2] * tR,
+            b[3] * gain, b[4] * gain, b[5] * gain,
+            b[6] * tB, b[7] * tB, b[8] * tB,
+        )
+    }
 
     private val IDENTITY_CURVE = Curves.identity()
     private const val INV_65535 = 1f / 65535f
@@ -337,7 +366,7 @@ object ColorEngine {
         val m3 = m[3]; val m4 = m[4]; val m5 = m[5]
         val m6 = m[6]; val m7 = m[7]; val m8 = m[8]
 
-        val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val gain = 2.0.pow((adj.exposure + adj.sceneBaselineEv).toDouble()).toFloat()
         val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val sh = adj.shadows
@@ -454,7 +483,7 @@ object ColorEngine {
         val m0 = m[0]; val m1 = m[1]; val m2 = m[2]
         val m3 = m[3]; val m4 = m[4]; val m5 = m[5]
         val m6 = m[6]; val m7 = m[7]; val m8 = m[8]
-        val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val gain = 2.0.pow((adj.exposure + adj.sceneBaselineEv).toDouble()).toFloat()
         val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val keep = adj.oppoWarmRetention.coerceIn(0f, 1f)
@@ -516,13 +545,90 @@ object ColorEngine {
                 warmth = adj.oppoWarmth,
                 tint = adj.oppoTint,
                 lux = adj.oppoLux,
-                exposure = adj.exposure,
+                exposure = adj.exposure + adj.sceneBaselineEv,
                 temperature = adj.temperature,
                 strength = strength,
                 cct = adj.oppoSceneCct,
             ),
             target,
         )
+        filter.finish()
+    }
+
+    /**
+     * Common finishing path for asset-driven engines that return full-strength sRGB16.
+     * Exposure/WB are folded into the source matrix so the engine and the neutral side
+     * of the strength mix see exactly the same scene exposure.
+     */
+    private fun renderExternalRows16(
+        rgb16: ShortArray,
+        width: Int,
+        height: Int,
+        neutralDisplay: FloatArray?,
+        preset: LookPreset,
+        strength: Float,
+        adj: Adjustments,
+        sink: RowSink,
+        renderer: (FloatArray, RowSink) -> Unit,
+    ) {
+        val filter = spatialFilterOrNull(width, adj, sink)
+        val vig = if (adj.vignette != 0f) Vignette(width, height, adj.vignette) else null
+        val m = adjustedSourceMatrix(neutralDisplay, adj)
+        val s = strength.coerceIn(0f, 1f)
+        val sh = adj.shadows
+        val hi = adj.highlights
+        val grainAmp = (preset.grain * 24f).toInt()
+        val grainOn = grainAmp > 0
+        val grainRange = grainAmp * 2 + 1
+        val out = ShortArray(width * 3)
+
+        renderer(m, RowSink { y, styled ->
+            var at = y * width * 3
+            var j = 0
+            var x = 0
+            while (x < width) {
+                var sr = (styled[j].toInt() and 0xFFFF) * INV_65535
+                var sg = (styled[j + 1].toInt() and 0xFFFF) * INV_65535
+                var sb = (styled[j + 2].toInt() and 0xFFFF) * INV_65535
+                if (grainOn) {
+                    val gn = ((hashNoise(x, y) % grainRange) - grainAmp) / 255f
+                    sr = (sr + gn).coerceIn(0f, 1f)
+                    sg = (sg + gn).coerceIn(0f, 1f)
+                    sb = (sb + gn).coerceIn(0f, 1f)
+                }
+
+                val r = (rgb16[at].toInt() and 0xFFFF) * INV_65535
+                val g = (rgb16[at + 1].toInt() and 0xFFFF) * INV_65535
+                val bb = (rgb16[at + 2].toInt() and 0xFFFF) * INV_65535
+                var lr = m[0] * r + m[1] * g + m[2] * bb
+                var lg = m[3] * r + m[4] * g + m[5] * bb
+                var lb = m[6] * r + m[7] * g + m[8] * bb
+                val mx = max(lr, max(lg, lb))
+                if (mx > 1f) {
+                    val inv = 1f / mx
+                    lr *= inv; lg *= inv; lb *= inv
+                }
+                val nr = shape(enc(lr))
+                val ng = shape(enc(lg))
+                val nb = shape(enc(lb))
+                var fr = nr + (sr - nr) * s
+                var fg = ng + (sg - ng) * s
+                var fb = nb + (sb - nb) * s
+                if (sh != 0f || hi != 0f) {
+                    fr = tone(fr, sh, hi)
+                    fg = tone(fg, sh, hi)
+                    fb = tone(fb, sh, hi)
+                }
+                val vf = vig?.factor(x, y) ?: 1f
+                out[j] = v16(fr * vf)
+                out[j + 1] = v16(fg * vf)
+                out[j + 2] = v16(fb * vf)
+                at += 3
+                j += 3
+                x++
+            }
+            filter.onRow(y, out)
+        })
         filter.finish()
     }
 
@@ -544,6 +650,28 @@ object ColorEngine {
         }
         if (preset.oppoLook != null) {
             renderOppoRows16(rgb16, width, height, neutralDisplay, preset, s, adj, sink)
+            return
+        }
+        if (preset.x2dLook != null) {
+            val context = requireContext()
+            X2dEngine.load(context)
+            renderExternalRows16(
+                rgb16, width, height, neutralDisplay, preset, s, adj, sink,
+            ) { matrix, rows ->
+                X2dEngine.renderSdrRows16(
+                    rgb16, width, height, matrix, preset.x2dLook, adj.oppoSceneCct, rows,
+                )
+            }
+            return
+        }
+        if (preset.filmId != null) {
+            val context = requireContext()
+            FilmEngine.load(context, preset.filmId)
+            renderExternalRows16(
+                rgb16, width, height, neutralDisplay, preset, s, adj, sink,
+            ) { matrix, rows ->
+                FilmEngine.renderSdrRows16(rgb16, width, height, matrix, preset.filmId, rows)
+            }
             return
         }
 
@@ -571,7 +699,7 @@ object ColorEngine {
         val grainOn = preset.grain > 0f && grainAmp > 0
         val grainRange = grainAmp * 2 + 1
 
-        val gain = 2.0.pow(adj.exposure.toDouble()).toFloat()
+        val gain = 2.0.pow((adj.exposure + adj.sceneBaselineEv).toDouble()).toFloat()
         val tR = gain * (1f + adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val tB = gain * (1f - adj.temperature * 0.22f).coerceAtLeast(0.05f)
         val sh = adj.shadows

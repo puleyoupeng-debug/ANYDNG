@@ -1,0 +1,8 @@
+FotuFilm spectral film data and generated look-up tables
+Source: https://github.com/benbaobaoshigemi/AnyCam (FotuFilm v3)
+Upstream engine: Apache-2.0
+Upstream film data and these derived LUTs: CC BY-SA 4.0
+License: https://creativecommons.org/licenses/by-sa/4.0/
+
+The LUTs in luts/ were generated from the upstream PreparedFilm default print
+chain at a 33x33x33 lattice. No proprietary Adobe or ARRI profiles are included.

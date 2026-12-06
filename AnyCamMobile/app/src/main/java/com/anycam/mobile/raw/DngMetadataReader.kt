@@ -30,6 +30,8 @@ data class DngMetadata(
     val calibrationIlluminant2: Int?,
     /** 35 mm-equivalent focal length used to scale virtual-lens bokeh. */
     val focalLength35mm: Float? = null,
+    /** DNG BaselineExposure; folds every engine into the same scene-exposure scale. */
+    val baselineExposure: Float = 0f,
 )
 
 /**
@@ -71,6 +73,7 @@ class DngMetadataReader(file: File) : Closeable {
     private val TAG_COLOR_MATRIX_1 = 50721
     private val TAG_COLOR_MATRIX_2 = 50722
     private val TAG_AS_SHOT_NEUTRAL = 50728
+    private val TAG_BASELINE_EXPOSURE = 50730
     private val TAG_CALIB_ILLUM_1 = 50778
     private val TAG_CALIB_ILLUM_2 = 50779
     private val TAG_FORWARD_MATRIX_1 = 50964
@@ -130,6 +133,7 @@ class DngMetadataReader(file: File) : Closeable {
             calibrationIlluminant1 = tags[TAG_CALIB_ILLUM_1]?.readIntAt(0),
             calibrationIlluminant2 = tags[TAG_CALIB_ILLUM_2]?.readIntAt(0),
             focalLength35mm = tags[TAG_FOCAL_LENGTH_35MM]?.readIntAt(0)?.toFloat(),
+            baselineExposure = tags[TAG_BASELINE_EXPOSURE]?.readRationalScalar() ?: 0f,
         )
     }
 
@@ -222,6 +226,17 @@ class DngMetadataReader(file: File) : Closeable {
             // Strip trailing null
             val end = bytes.indexOfFirst { it == 0.toByte() }.let { if (it < 0) bytes.size else it }
             return String(bytes, 0, end, Charsets.US_ASCII)
+        }
+
+        /** Reads a scalar RATIONAL/SRATIONAL value such as BaselineExposure. */
+        fun readRationalScalar(): Float {
+            if (type != 5 && type != 10) {
+                throw IllegalStateException("Tag $tag is not RATIONAL/SRATIONAL (type=$type)")
+            }
+            buf.position(valueOffset)
+            val num = buf.int
+            val den = buf.int
+            return if (den != 0) num.toFloat() / den else 0f
         }
 
         /** Reads a 3-element RATIONAL array (used by AsShotNeutral). Returns float[3]. */
