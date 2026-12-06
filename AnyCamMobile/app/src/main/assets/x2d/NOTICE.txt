@@ -1,0 +1,17 @@
+HNCS Lightroom camera profile (hncs_x2d_ii.dcp)
+================================================
+
+Source: https://github.com/ThomasHMD/hncs-lightroom-profile
+File: HNCS-Hasselblad-X2D-II.dcp (release 2.2)
+Author: Thomas Hammoudi
+License: MIT (see the upstream repository LICENSE)
+
+The mobile renderer applies this profile's ForwardMatrix / ColorMatrix
+(interpolated between its two illuminants), its 36x8x8 ProfileLookTable and its
+29-point ProfileToneCurve following Adobe's DNG profile order. The profile is
+used only as the camera calibration and rendering look for the optional
+"X2D HNCS · Lightroom" style; it is not Adobe's own Adobe Standard target DCP
+used by the upstream dual-DCP bridge.
+
+Original file SHA-256:
+1d5899f21ca304433c835667801ab7ef266ed2303b3470e142556ba32b309e1e
